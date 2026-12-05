@@ -757,21 +757,18 @@ export function TeacherWorkspace() {
       }
 
       // Record contributor in session_audit_logs
-const { error: auditError } = await supabase.from('session_audit_logs').insert({
-  session_id: reportId,
-  actor_id: profile.id,
-  action_type: isEditingExisting ? 'updated' : 'created',
-});
-
-if (auditError) {
-  setSaveMsg({
-    type: 'error',
-    text: `Audit log failed: ${extractErrorMessage(auditError)}`,
-  });
-}        session_id: reportId,
+      const { error: auditError } = await supabase.from('session_audit_logs').insert({
+        session_id: reportId,
         actor_id: profile.id,
         action_type: isEditingExisting ? 'updated' : 'created',
       });
+
+      if (auditError) {
+        setSaveMsg({
+          type: 'error',
+          text: `Audit log failed: ${extractErrorMessage(auditError)}`,
+        });
+      }
 
       for (const student of students) {
         const existing = evaluations.find((e) => e.student_id === student.id);
