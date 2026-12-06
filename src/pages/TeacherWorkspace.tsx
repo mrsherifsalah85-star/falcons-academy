@@ -75,6 +75,13 @@ interface ShareConfigState {
   custom: Record<string, FieldShareConfig>;
 }
 
+interface ProfileRecord {
+  id?: string;
+  display_name?: string | null;
+  full_name?: string | null;
+  email?: string | null;
+}
+
 const DEFAULT_FIELD_CONFIG: FieldShareConfig = {
   enabled: true,
   mode: 'alerts',
@@ -287,17 +294,23 @@ export function TeacherWorkspace() {
     );
     if (cleanIds.length === 0) return;
 
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('profiles')
-      .select('id, display_name')
+      .select('id, display_name, full_name, email')
       .in('id', cleanIds);
 
-    if (data && data.length > 0) {
+    if (!error && data && data.length > 0) {
       setProfilesMap((prev) => {
         const next = { ...prev };
-        for (const row of data) {
+        for (const row of data as ProfileRecord[]) {
           if (row.id) {
-            next[String(row.id)] = row.display_name || 'Staff Member';
+            const resolvedName =
+              row.display_name?.trim() ||
+              row.full_name?.trim() ||
+              row.email?.trim() ||
+              prev[String(row.id)] ||
+              'Staff Member';
+            next[String(row.id)] = resolvedName;
           }
         }
         return next;
@@ -385,10 +398,16 @@ export function TeacherWorkspace() {
 
   useEffect(() => {
     if (profile?.id) {
-      setWhatsappNumber(profile.whatsapp_number ?? '');
+      const typedProfile = profile as ProfileRecord & { whatsapp_number?: string };
+      setWhatsappNumber(typedProfile.whatsapp_number ?? '');
       setProfilesMap((prev) => ({
         ...prev,
-        [profile.id]: profile.display_name || prev[profile.id] || 'User',
+        [profile.id]:
+          typedProfile.display_name?.trim() ||
+          typedProfile.full_name?.trim() ||
+          typedProfile.email?.trim() ||
+          prev[profile.id] ||
+          'User',
       }));
     }
   }, [profile]);
@@ -519,6 +538,12 @@ export function TeacherWorkspace() {
   const contributorsList = useMemo(() => {
     if (!selectedReport) return [];
 
+    const currentProfile = profile as ProfileRecord | null;
+    const currentUserFallbackName =
+      currentProfile?.display_name?.trim() ||
+      currentProfile?.full_name?.trim() ||
+      currentProfile?.email?.trim();
+
     const orderedEntries: {
       key: string;
       name: string;
@@ -530,7 +555,7 @@ export function TeacherWorkspace() {
       const actorId = log.actor_id || '';
       const name =
         (actorId && profilesMap[actorId]) ||
-        (actorId === profile?.id && profile?.display_name) ||
+        (actorId === profile?.id && currentUserFallbackName) ||
         'Staff Member';
       const timeLabel = log.created_at
         ? new Date(log.created_at).toLocaleString('ar-EG', {
@@ -559,7 +584,10 @@ export function TeacherWorkspace() {
       for (const actorId of fallbackIds) {
         orderedEntries.push({
           key: actorId,
-          name: profilesMap[actorId] || 'Staff Member',
+          name:
+            profilesMap[actorId] ||
+            (actorId === profile?.id && currentUserFallbackName) ||
+            'Staff Member',
           actionLabel: actorId === selectedReport.teacher_id ? 'Teacher' : 'Staff / Assistant',
           timeLabel: selectedReport.report_date,
         });
