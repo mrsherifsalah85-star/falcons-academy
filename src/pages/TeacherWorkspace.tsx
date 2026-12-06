@@ -296,7 +296,7 @@ export function TeacherWorkspace() {
 
     const { data, error } = await supabase
       .from('profiles')
-      .select('id, display_name, full_name, email')
+      .select('id, display_name')
       .in('id', cleanIds);
 
     if (!error && data && data.length > 0) {
@@ -784,7 +784,6 @@ export function TeacherWorkspace() {
         setSelectedReport(data as ExtendedSessionReport);
       }
 
-      // Record contributor in session_audit_logs
       const { error: auditError } = await supabase.from('session_audit_logs').insert({
         session_id: reportId,
         actor_id: profile.id,
