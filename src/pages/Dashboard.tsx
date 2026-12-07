@@ -16,13 +16,23 @@ import {
   ArrowLeft,
   FolderKanban,
   UserCheck,
+  Plus,
+  Trash2,
+  Layers,
 } from 'lucide-react';
 
+interface SubjectItem {
+  id: string;
+  name: string;
+  created_at?: string;
+}
+
 type PaceStatus = 'on_time' | 'delayed' | 'faster' | 'not_started';
-type ExplorerStep = 'teachers' | 'groups' | 'group_detail';
+type SubjectDashboardStep = 'teachers' | 'groups' | 'group_detail';
 
 interface GroupWithCourses extends Group {
   teacher_id?: string | null;
+  subject_id?: string | null;
   course1_name?: string | null;
   course1_title?: string | null;
   course_1_name?: string | null;
@@ -91,7 +101,7 @@ function evaluateCoursePace(params: {
     actualSessions,
     manualStartDate,
     earliestSessionDate,
-    daysPerSession = 7, // 1 session per week
+    daysPerSession = 7,
   } = params;
 
   const effectiveStartDate =
@@ -141,6 +151,16 @@ function evaluateCoursePace(params: {
 
 export function Dashboard() {
   const [loading, setLoading] = useState(true);
+  const [subjects, setSubjects] = useState<SubjectItem[]>([]);
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+
+  const [newSubjectName, setNewSubjectName] = useState('');
+  const [savingSubject, setSavingSubject] = useState(false);
+  const [subjectFeedback, setSubjectFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   const [groups, setGroups] = useState<GroupWithCourses[]>([]);
   const [teachers, setTeachers] = useState<Profile[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -151,13 +171,14 @@ export function Dashboard() {
     (Evaluation & { quiz_max_score?: number })[]
   >([]);
 
-  const [step, setStep] = useState<ExplorerStep>('teachers');
+  const [step, setStep] = useState<SubjectDashboardStep>('teachers');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
 
   const loadData = useCallback(async () => {
-    const [groupsRes, teachersRes, reportsRes, allSessionsRes, examsRes] =
+    const [subjectsRes, groupsRes, teachersRes, reportsRes, allSessionsRes, examsRes] =
       await Promise.all([
+        supabase.from('subjects').select('*').order('name'),
         supabase.from('groups').select('*').order('name'),
         supabase.from('profiles').select('*').order('display_name'),
         supabase
@@ -189,11 +210,13 @@ export function Dashboard() {
       from += pageSize;
     }
 
+    const loadedSubjects = (subjectsRes.data as SubjectItem[]) || [];
     const loadedGroups = (groupsRes.data as GroupWithCourses[]) || [];
     const loadedTeachers = ((teachersRes.data as Profile[]) || []).filter(
       (t) => t.role === 'teacher'
     );
 
+    setSubjects(loadedSubjects);
     setGroups(loadedGroups);
     setTeachers(loadedTeachers);
     setStudents(allStudents);
@@ -217,14 +240,110 @@ export function Dashboard() {
     loadData();
   }, [loadData]);
 
+  const handleAddSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newSubjectName.trim();
+    if (!cleanName) return;
+
+    setSavingSubject(true);
+    setSubjectFeedback(null);
+
+    const { data, error } = await supabase
+      .from('subjects')
+      .insert({ name: cleanName })
+      .select()
+      .single();
+
+    setSavingSubject(false);
+
+    if (error) {
+      setSubjectFeedback({
+        type: 'error',
+        text: error.message.includes('duplicate')
+          ? 'This subject already exists.'
+          : error.message,
+      });
+      return;
+    }
+
+    if (data) {
+      setSubjects((prev) =>
+        [...prev, data as SubjectItem].sort((a, b) => a.name.localeCompare(b.name))
+      );
+      setNewSubjectName('');
+      setSubjectFeedback({ type: 'success', text: `Added "${(data as SubjectItem).name}".` });
+    }
+  };
+
+  const handleDeleteSubject = async (subj: SubjectItem) => {
+    const linkedGroupsCount = groups.filter((g) => g.subject_id === subj.id).length;
+    const msg =
+      linkedGroupsCount > 0
+        ? `Delete "${subj.name}"? (${linkedGroupsCount} group(s) will become unassigned from this subject.)`
+        : `Delete subject "${subj.name}"?`;
+
+    if (!confirm(msg)) return;
+
+    const { error } = await supabase.from('subjects').delete().eq('id', subj.id);
+    if (error) {
+      setSubjectFeedback({ type: 'error', text: error.message });
+      return;
+    }
+
+    setSubjects((prev) => prev.filter((s) => s.id !== subj.id));
+    setGroups((prev) =>
+      prev.map((g) => (g.subject_id === subj.id ? { ...g, subject_id: null } : g))
+    );
+    if (selectedSubjectId === subj.id) {
+      setSelectedSubjectId(null);
+    }
+    setSubjectFeedback({ type: 'success', text: `Removed "${subj.name}".` });
+  };
+
+  const selectedSubject = useMemo(
+    () => subjects.find((s) => s.id === selectedSubjectId) || null,
+    [subjects, selectedSubjectId]
+  );
+
+  // Groups belonging to the selected subject
+  const subjectGroups = useMemo(() => {
+    if (!selectedSubjectId) return [];
+    return groups.filter((g) => g.subject_id === selectedSubjectId);
+  }, [groups, selectedSubjectId]);
+
+  const subjectGroupIds = useMemo(
+    () => new Set(subjectGroups.map((g) => g.id)),
+    [subjectGroups]
+  );
+
+  // Students belonging to groups of the selected subject
+  const subjectStudents = useMemo(
+    () => students.filter((s) => s.group_id && subjectGroupIds.has(s.group_id)),
+    [students, subjectGroupIds]
+  );
+
+  // Teachers who have at least one group in the selected subject
+  const subjectTeachers = useMemo(() => {
+    const teacherIdsInSubject = new Set(
+      subjectGroups.map((g) => g.teacher_id).filter(Boolean) as string[]
+    );
+    return teachers.filter((t) => teacherIdsInSubject.has(t.id));
+  }, [teachers, subjectGroups]);
+
+  // Exams belonging to groups of the selected subject
+  const subjectExams = useMemo(
+    () => exams.filter((ex) => ex.group_id && subjectGroupIds.has(ex.group_id)),
+    [exams, subjectGroupIds]
+  );
+
   const teacherGroups = useMemo(() => {
     if (!selectedTeacherId) return [];
-    return groups.filter((g) => g.teacher_id === selectedTeacherId);
-  }, [groups, selectedTeacherId]);
+    return subjectGroups.filter((g) => g.teacher_id === selectedTeacherId);
+  }, [subjectGroups, selectedTeacherId]);
 
   const selectedTeacher = useMemo(
-    () => teachers.find((t) => t.id === selectedTeacherId) || null,
-    [teachers, selectedTeacherId]
+    () => subjectTeachers.find((t) => t.id === selectedTeacherId) || null,
+    [subjectTeachers, selectedTeacherId]
   );
 
   const selectedGroup = useMemo(
@@ -235,7 +354,7 @@ export function Dashboard() {
   const selectedGroupDetails = useMemo(() => {
     if (!selectedGroup) return null;
 
-    const groupStudents = students.filter((s) => s.group_id === selectedGroup.id);
+    const groupStudents = subjectStudents.filter((s) => s.group_id === selectedGroup.id);
     const groupSessions = allGroupSessions.filter((s) => s.group_id === selectedGroup.id);
 
     const c1Sessions = groupSessions.filter((s) => Boolean(s.course1_active));
@@ -311,7 +430,21 @@ export function Dashboard() {
         ...c2Pace,
       },
     };
-  }, [selectedGroup, students, allGroupSessions, recentReports, allEvaluations]);
+  }, [selectedGroup, subjectStudents, allGroupSessions, recentReports, allEvaluations]);
+
+  const handleOpenSubject = (subjectId: string) => {
+    setSelectedSubjectId(subjectId);
+    setSelectedTeacherId('');
+    setSelectedGroupId('');
+    setStep('teachers');
+  };
+
+  const handleBackToSubjects = () => {
+    setSelectedSubjectId(null);
+    setSelectedTeacherId('');
+    setSelectedGroupId('');
+    setStep('teachers');
+  };
 
   const handleSelectTeacher = (teacherId: string) => {
     setSelectedTeacherId(teacherId);
@@ -332,8 +465,128 @@ export function Dashboard() {
     );
   }
 
+  // STEP 0: Subjects Board (Entry screen of Dashboard)
+  if (!selectedSubject) {
+    return (
+      <div className="p-4 lg:p-6 max-w-5xl mx-auto space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Subjects Board</h1>
+            <p className="text-slate-500 text-sm mt-1">
+              Select a subject to open its dashboard, or add/remove subjects
+            </p>
+          </div>
+
+          <form onSubmit={handleAddSubject} className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newSubjectName}
+              onChange={(e) => setNewSubjectName(e.target.value)}
+              placeholder="New subject (e.g. Math, Science)..."
+              className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none w-56"
+            />
+            <button
+              type="submit"
+              disabled={savingSubject || !newSubjectName.trim()}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5 shadow-sm shrink-0 cursor-pointer"
+            >
+              {savingSubject ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Plus className="w-4 h-4" />
+              )}
+              Add Subject
+            </button>
+          </form>
+        </div>
+
+        {subjectFeedback && (
+          <div
+            className={`text-xs font-medium px-3.5 py-2.5 rounded-lg border ${
+              subjectFeedback.type === 'success'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-red-50 text-red-700 border-red-200'
+            }`}
+          >
+            {subjectFeedback.text}
+          </div>
+        )}
+
+        {subjects.length === 0 ? (
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-12 text-center">
+            <Layers className="w-12 h-12 mx-auto mb-3 text-slate-300" />
+            <p className="font-semibold text-slate-700">No subjects yet</p>
+            <p className="text-sm text-slate-400 mt-1">
+              Add your first subject above (such as English, Math, or Science).
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {subjects.map((subj) => {
+              const sGroups = groups.filter((g) => g.subject_id === subj.id);
+              const sGroupIds = new Set(sGroups.map((g) => g.id));
+              const sStudentsCount = students.filter(
+                (st) => st.group_id && sGroupIds.has(st.group_id)
+              ).length;
+              const sTeachersCount = new Set(
+                sGroups.map((g) => g.teacher_id).filter(Boolean)
+              ).size;
+
+              return (
+                <div
+                  key={subj.id}
+                  onClick={() => handleOpenSubject(subj.id)}
+                  className="bg-white rounded-xl shadow-sm border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all p-5 flex flex-col justify-between gap-4 cursor-pointer group"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                        <BookOpen className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h2 className="text-lg font-bold text-slate-900 truncate group-hover:text-blue-600 transition-colors">
+                          {subj.name}
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {sTeachersCount} {sTeachersCount === 1 ? 'teacher' : 'teachers'} ·{' '}
+                          {sGroups.length} {sGroups.length === 1 ? 'group' : 'groups'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteSubject(subj);
+                      }}
+                      title={`Delete ${subj.name}`}
+                      className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                      {sStudentsCount} {sStudentsCount === 1 ? 'Student' : 'Students'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-blue-600">
+                      Open Board <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Selected Subject Dashboard View
   const today = new Date();
-  const upcomingExams = exams
+  const upcomingExams = subjectExams
     .map((e) => {
       const days = Math.ceil(
         (new Date(e.exam_date).getTime() - today.getTime()) / (1000 * 60 * 60 * 24)
@@ -414,20 +667,35 @@ export function Dashboard() {
   return (
     <div className="p-4 lg:p-6 max-w-5xl mx-auto">
       <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-900">Super Admin Dashboard</h1>
+        <button
+          type="button"
+          onClick={handleBackToSubjects}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 mb-2 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          <span>Back to Subjects Board</span>
+        </button>
+
+        <h1 className="text-2xl font-bold text-slate-900">{selectedSubject.name} Dashboard</h1>
         <p className="text-slate-500 text-sm mt-1">
-          Tap a teacher to view their groups, then tap a group to view its analysis
+          Tap a teacher in {selectedSubject.name} to view their groups, then tap a group to view
+          its analysis
         </p>
       </div>
 
-      {/* Top stats */}
+      {/* Top stats scoped to selected subject */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
-        <StatCard icon={Users} label="Total Groups" value={groups.length} color="blue" />
-        <StatCard icon={Users} label="Total Students" value={students.length} color="emerald" />
+        <StatCard icon={Users} label="Total Groups" value={subjectGroups.length} color="blue" />
+        <StatCard
+          icon={Users}
+          label="Total Students"
+          value={subjectStudents.length}
+          color="emerald"
+        />
         <StatCard
           icon={Clock}
           label="Active Teachers"
-          value={teachers.length}
+          value={subjectTeachers.length}
           color="amber"
         />
         <StatCard icon={AlertTriangle} label="Urgent Exams" value={urgentExams.length} color="red" />
@@ -440,15 +708,17 @@ export function Dashboard() {
           <div>
             <h2 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
               <UserCheck className="w-5 h-5 text-blue-600" />
-              Teachers ({teachers.length})
+              {selectedSubject.name} Teachers ({subjectTeachers.length})
             </h2>
 
-            {teachers.length === 0 ? (
-              <p className="text-sm text-slate-400 py-8 text-center">No teachers found.</p>
+            {subjectTeachers.length === 0 ? (
+              <p className="text-sm text-slate-400 py-8 text-center">
+                No teachers with groups assigned in {selectedSubject.name} yet.
+              </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {teachers.map((teacher) => {
-                  const count = groups.filter((g) => g.teacher_id === teacher.id).length;
+                {subjectTeachers.map((teacher) => {
+                  const count = subjectGroups.filter((g) => g.teacher_id === teacher.id).length;
                   return (
                     <button
                       key={teacher.id}
@@ -486,7 +756,7 @@ export function Dashboard() {
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <span>Back to Teachers</span>
+                <span>Back to {selectedSubject.name} Teachers</span>
               </button>
 
               <span className="text-xs font-medium text-slate-500">
@@ -496,17 +766,17 @@ export function Dashboard() {
 
             <h2 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
               <FolderKanban className="w-5 h-5 text-emerald-600" />
-              {selectedTeacher?.display_name} — Groups
+              {selectedTeacher?.display_name} — {selectedSubject.name} Groups
             </h2>
 
             {teacherGroups.length === 0 ? (
               <p className="text-sm text-slate-400 py-8 text-center">
-                No groups assigned to this teacher.
+                No groups assigned to this teacher in {selectedSubject.name}.
               </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {teacherGroups.map((grp) => {
-                  const stCount = students.filter((s) => s.group_id === grp.id).length;
+                  const stCount = subjectStudents.filter((s) => s.group_id === grp.id).length;
                   return (
                     <button
                       key={grp.id}
@@ -567,7 +837,8 @@ export function Dashboard() {
                 {selectedGroup.name}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Teacher: <strong>{selectedTeacher?.display_name || '—'}</strong> ·{' '}
+                Subject: <strong>{selectedSubject.name}</strong> · Teacher:{' '}
+                <strong>{selectedTeacher?.display_name || '—'}</strong> ·{' '}
                 {selectedGroupDetails.studentCount} students ·{' '}
                 {selectedGroupDetails.sessionsCount} sessions
               </p>
@@ -628,12 +899,12 @@ export function Dashboard() {
         )}
       </div>
 
-      {/* Upcoming Exam Alarms */}
+      {/* Upcoming Exam Alarms for Selected Subject */}
       {upcomingExams.length > 0 && (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5">
           <h2 className="text-base font-semibold text-slate-900 mb-3 flex items-center gap-2">
             <AlertTriangle className="w-5 h-5 text-amber-500" />
-            Early Exam Alarms (Next 14 Days)
+            Early Exam Alarms — {selectedSubject.name} (Next 14 Days)
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {upcomingExams.map((exam) => (
