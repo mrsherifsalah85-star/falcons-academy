@@ -18,6 +18,21 @@ import {
   Search,
 } from 'lucide-react';
 
+interface BranchOption {
+  id: string;
+  name: string;
+}
+
+interface SubjectOption {
+  id: string;
+  name: string;
+}
+
+interface GroupRecord extends Group {
+  branch_id?: string | null;
+  subject_id?: string | null;
+}
+
 interface ParsedGroupRow {
   name: string;
   level: string;
@@ -59,7 +74,9 @@ function splitCsvLine(line: string, delimiter: string): string[] {
 }
 
 export function ManageGroups() {
-  const [groups, setGroups] = useState<Group[]>([]);
+  const [groups, setGroups] = useState<GroupRecord[]>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
+  const [subjects, setSubjects] = useState<SubjectOption[]>([]);
   const [teachers, setTeachers] = useState<Profile[]>([]);
   const [studentsByGroup, setStudentsByGroup] = useState<Record<string, Student[]>>({});
   const [studentCountsByGroup, setStudentCountsByGroup] = useState<Record<string, number>>({});
@@ -68,13 +85,17 @@ export function ManageGroups() {
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const [collapsedTeachers, setCollapsedTeachers] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterBranchId, setFilterBranchId] = useState<string>('all');
+  const [filterSubjectId, setFilterSubjectId] = useState<string>('all');
 
   // Group modal & CSV tab state
   const [showGroupModal, setShowGroupModal] = useState(false);
   const [groupModalTab, setGroupModalTab] = useState<'single' | 'import'>('single');
-  const [editingGroup, setEditingGroup] = useState<Group | null>(null);
+  const [editingGroup, setEditingGroup] = useState<GroupRecord | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupLevel, setGroupLevel] = useState('');
+  const [groupBranch, setGroupBranch] = useState('');
+  const [groupSubject, setGroupSubject] = useState('');
   const [groupTeacher, setGroupTeacher] = useState('');
   const [groupIntelligence, setGroupIntelligence] = useState<Group['intelligence']>('unclassified');
 
@@ -90,11 +111,11 @@ export function ManageGroups() {
   const [showExamModal, setShowExamModal] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
-  const [examGroup, setExamGroup] = useState<Group | null>(null);
+  const [examGroup, setExamGroup] = useState<GroupRecord | null>(null);
   const [transferStudent, setTransferStudent] = useState<Student | null>(null);
   const [transferFromGroup, setTransferFromGroup] = useState<string>('');
   const [transferToGroup, setTransferToGroup] = useState<string>('');
-  const [importGroup, setImportGroup] = useState<Group | null>(null);
+  const [importGroup, setImportGroup] = useState<GroupRecord | null>(null);
   const [newStudentName, setNewStudentName] = useState('');
   const [newStudentEnrollmentDate, setNewStudentEnrollmentDate] = useState(
     new Date().toISOString().split('T')[0]
@@ -108,20 +129,23 @@ export function ManageGroups() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadData = useCallback(async () => {
-    const [groupsRes, teachersRes] = await Promise.all([
+    const [groupsRes, teachersRes, branchesRes, subjectsRes] = await Promise.all([
       supabase.from('groups').select('*').order('name'),
       supabase.from('profiles').select('*').in('role', ['teacher', 'super_admin']).order('display_name'),
+      supabase.from('branches').select('id, name').order('created_at', { ascending: true }),
+      supabase.from('subjects').select('id, name').order('name'),
     ]);
 
-    const loadedGroups = (groupsRes.data as Group[]) || [];
+    const loadedGroups = (groupsRes.data as GroupRecord[]) || [];
     const loadedTeachers = (teachersRes.data as Profile[]) || [];
+    const loadedBranches = (branchesRes.data as BranchOption[]) || [];
+    const loadedSubjects = (subjectsRes.data as SubjectOption[]) || [];
     const countsMap: Record<string, number> = {};
 
     for (const g of loadedGroups) {
       countsMap[g.id] = 0;
     }
 
-    // جلب كل الطلاب على دفعات لتجاوز حد الـ 1000 صف الافتراضي في Supabase
     const pageSize = 1000;
     let from = 0;
     while (true) {
@@ -144,6 +168,8 @@ export function ManageGroups() {
 
     setGroups(loadedGroups);
     setTeachers(loadedTeachers);
+    setBranches(loadedBranches);
+    setSubjects(loadedSubjects);
     setStudentCountsByGroup(countsMap);
     setLoading(false);
   }, []);
@@ -186,18 +212,40 @@ export function ManageGroups() {
     return map;
   }, [teachers]);
 
+  const branchById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const b of branches) {
+      map[b.id] = b.name;
+    }
+    return map;
+  }, [branches]);
+
+  const subjectById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const s of subjects) {
+      map[s.id] = s.name;
+    }
+    return map;
+  }, [subjects]);
+
   const groupedByTeacher = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filteredGroups = q
-      ? groups.filter((g) => {
-          const tName = (g.teacher_id && teacherById[g.teacher_id]?.display_name) || 'No teacher assigned';
-          return (
-            g.name.toLowerCase().includes(q) ||
-            (g.level || '').toLowerCase().includes(q) ||
-            tName.toLowerCase().includes(q)
-          );
-        })
-      : groups;
+    const filteredGroups = groups.filter((g) => {
+      if (filterBranchId !== 'all' && g.branch_id !== filterBranchId) return false;
+      if (filterSubjectId !== 'all' && g.subject_id !== filterSubjectId) return false;
+      if (!q) return true;
+
+      const tName = (g.teacher_id && teacherById[g.teacher_id]?.display_name) || 'No teacher assigned';
+      const bName = (g.branch_id && branchById[g.branch_id]) || '';
+      const sName = (g.subject_id && subjectById[g.subject_id]) || '';
+      return (
+        g.name.toLowerCase().includes(q) ||
+        (g.level || '').toLowerCase().includes(q) ||
+        tName.toLowerCase().includes(q) ||
+        bName.toLowerCase().includes(q) ||
+        sName.toLowerCase().includes(q)
+      );
+    });
 
     const buckets: Record<
       string,
@@ -205,7 +253,7 @@ export function ManageGroups() {
         key: string;
         teacherName: string;
         isUnassigned: boolean;
-        groups: Group[];
+        groups: GroupRecord[];
         totalStudents: number;
       }
     > = {};
@@ -235,7 +283,36 @@ export function ManageGroups() {
       if (!a.isUnassigned && b.isUnassigned) return -1;
       return a.teacherName.localeCompare(b.teacherName);
     });
-  }, [groups, teacherById, searchQuery, studentsByGroup, studentCountsByGroup]);
+  }, [
+    groups,
+    teacherById,
+    branchById,
+    subjectById,
+    searchQuery,
+    filterBranchId,
+    filterSubjectId,
+    studentsByGroup,
+    studentCountsByGroup,
+  ]);
+
+  const openNewGroupModal = () => {
+    const defaultBranch =
+      filterBranchId !== 'all' ? filterBranchId : branches[0]?.id || '';
+    const defaultSubject =
+      filterSubjectId !== 'all'
+        ? filterSubjectId
+        : subjects.find((s) => s.name.toLowerCase() === 'english')?.id || subjects[0]?.id || '';
+
+    setEditingGroup(null);
+    setGroupModalTab('single');
+    setGroupName('');
+    setGroupLevel('');
+    setGroupBranch(defaultBranch);
+    setGroupSubject(defaultSubject);
+    setGroupTeacher('');
+    setGroupIntelligence('unclassified');
+    setShowGroupModal(true);
+  };
 
   const resetGroupModal = () => {
     setShowGroupModal(false);
@@ -243,6 +320,8 @@ export function ManageGroups() {
     setEditingGroup(null);
     setGroupName('');
     setGroupLevel('');
+    setGroupBranch('');
+    setGroupSubject('');
     setGroupTeacher('');
     setGroupIntelligence('unclassified');
     setGroupCsvFileName('');
@@ -257,16 +336,18 @@ export function ManageGroups() {
     const payload = {
       name: groupName.trim(),
       level: groupLevel.trim(),
+      branch_id: groupBranch || null,
+      subject_id: groupSubject || null,
       teacher_id: groupTeacher || null,
       intelligence: groupIntelligence,
     };
     if (editingGroup) {
       const { data } = await supabase.from('groups').update(payload).eq('id', editingGroup.id).select().single();
-      if (data) setGroups(groups.map((g) => (g.id === editingGroup.id ? (data as Group) : g)));
+      if (data) setGroups(groups.map((g) => (g.id === editingGroup.id ? (data as GroupRecord) : g)));
     } else {
       const { data } = await supabase.from('groups').insert(payload).select().single();
       if (data) {
-        const created = data as Group;
+        const created = data as GroupRecord;
         setGroups([...groups, created].sort((a, b) => a.name.localeCompare(b.name)));
         setStudentCountsByGroup((prev) => ({ ...prev, [created.id]: 0 }));
       }
@@ -274,11 +355,13 @@ export function ManageGroups() {
     resetGroupModal();
   };
 
-  const handleEditGroup = (group: Group) => {
+  const handleEditGroup = (group: GroupRecord) => {
     setEditingGroup(group);
     setGroupModalTab('single');
     setGroupName(group.name);
     setGroupLevel(group.level);
+    setGroupBranch(group.branch_id ?? '');
+    setGroupSubject(group.subject_id ?? '');
     setGroupTeacher(group.teacher_id ?? '');
     setGroupIntelligence(group.intelligence);
     setShowGroupModal(true);
@@ -426,9 +509,17 @@ export function ManageGroups() {
         return;
       }
 
+      const defaultSubjectId =
+        groupSubject ||
+        subjects.find((s) => s.name.toLowerCase() === 'english')?.id ||
+        subjects[0]?.id ||
+        null;
+
       const payload = newRows.map((r) => ({
         name: r.name,
         level: r.level,
+        branch_id: groupBranch || branches[0]?.id || null,
+        subject_id: defaultSubjectId,
         teacher_id: r.teacher_id,
         intelligence: r.intelligence,
       }));
@@ -436,7 +527,7 @@ export function ManageGroups() {
       const { data, error } = await supabase.from('groups').insert(payload).select();
       if (error) throw error;
 
-      const inserted = (data as Group[]) || [];
+      const inserted = (data as GroupRecord[]) || [];
       setGroups((prev) => [...prev, ...inserted].sort((a, b) => a.name.localeCompare(b.name)));
       setStudentCountsByGroup((prev) => {
         const next = { ...prev };
@@ -722,10 +813,36 @@ export function ManageGroups() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Groups &amp; Students</h1>
           <p className="text-slate-500 text-sm mt-1">
-            Organized by teacher with live student counts per group
+            Organized by branch, subject, and teacher with live student counts
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={filterBranchId}
+            onChange={(e) => setFilterBranchId(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700"
+          >
+            <option value="all">All Branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={filterSubjectId}
+            onChange={(e) => setFilterSubjectId(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700"
+          >
+            <option value="all">All Subjects</option>
+            {subjects.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -733,15 +850,11 @@ export function ManageGroups() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search teacher or group..."
-              className="pl-9 pr-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none w-52"
+              className="pl-9 pr-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none w-48"
             />
           </div>
           <button
-            onClick={() => {
-              setEditingGroup(null);
-              setGroupModalTab('single');
-              setShowGroupModal(true);
-            }}
+            onClick={openNewGroupModal}
             className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 flex items-center gap-2 shadow-sm shrink-0"
           >
             <Plus className="w-4 h-4" /> New Group
@@ -754,7 +867,9 @@ export function ManageGroups() {
           <Users className="w-12 h-12 mx-auto mb-3 text-slate-300" />
           <p className="font-medium text-slate-700">No groups found</p>
           <p className="text-sm text-slate-400 mt-1">
-            {searchQuery ? 'Try clearing your search filter.' : 'Create your first group to get started.'}
+            {searchQuery || filterBranchId !== 'all' || filterSubjectId !== 'all'
+              ? 'Try clearing your search or filter selections.'
+              : 'Create your first group to get started.'}
           </p>
         </div>
       ) : (
@@ -766,7 +881,6 @@ export function ManageGroups() {
                 key={section.key}
                 className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden"
               >
-                {/* Teacher Section Header */}
                 <div
                   onClick={() => toggleTeacherSection(section.key)}
                   className="flex items-center justify-between px-4 py-3 bg-slate-50 border-b border-slate-200 cursor-pointer hover:bg-slate-100/80 transition-colors"
@@ -802,11 +916,14 @@ export function ManageGroups() {
                   </div>
                 </div>
 
-                {/* Teacher's Groups List */}
                 {!isCollapsed && (
                   <div className="divide-y divide-slate-100">
                     {section.groups.map((group) => {
                       const teacher = teachers.find((t) => t.id === group.teacher_id);
+                      const branchLabel = group.branch_id ? branchById[group.branch_id] : 'No branch';
+                      const subjectLabel = group.subject_id
+                        ? subjectById[group.subject_id]
+                        : 'No subject';
                       const isExpanded = expandedGroup === group.id;
                       const studentCount =
                         studentsByGroup[group.id]?.length ?? studentCountsByGroup[group.id] ?? 0;
@@ -832,14 +949,13 @@ export function ManageGroups() {
                               <div className="min-w-0">
                                 <p className="font-semibold text-slate-900 truncate">{group.name}</p>
                                 <p className="text-xs text-slate-400 truncate">
-                                  {group.level || 'No level'} ·{' '}
+                                  {branchLabel} · {subjectLabel} · {group.level || 'No level'} ·{' '}
                                   {teacher?.display_name ?? 'No teacher assigned'}
                                 </p>
                               </div>
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
-                              {/* External Student Count Badge */}
                               <span
                                 className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${
                                   studentCount > 0
@@ -889,7 +1005,6 @@ export function ManageGroups() {
 
                           {isExpanded && (
                             <div className="border-t border-slate-100 p-4 bg-slate-50/50">
-                              {/* Students */}
                               <div className="mb-4">
                                 <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-3 gap-2">
                                   <h4 className="text-sm font-semibold text-slate-700">
@@ -985,7 +1100,6 @@ export function ManageGroups() {
                                 )}
                               </div>
 
-                              {/* Exams */}
                               <div>
                                 <div className="flex items-center justify-between mb-2">
                                   <h4 className="text-sm font-semibold text-slate-700 flex items-center gap-1.5">
@@ -1052,7 +1166,7 @@ export function ManageGroups() {
         </div>
       )}
 
-      {/* Group Modal (Single Group + Import CSV) */}
+      {/* Group Modal */}
       {showGroupModal && (
         <div
           className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
@@ -1111,6 +1225,42 @@ export function ManageGroups() {
                     placeholder="e.g. Butterflies"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
                   />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Branch
+                    </label>
+                    <select
+                      value={groupBranch}
+                      onChange={(e) => setGroupBranch(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      <option value="">No branch</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Subject
+                    </label>
+                    <select
+                      value={groupSubject}
+                      onChange={(e) => setGroupSubject(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      <option value="">No subject</option>
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">Level</label>
@@ -1173,6 +1323,41 @@ export function ManageGroups() {
               </div>
             ) : (
               <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Target Branch
+                    </label>
+                    <select
+                      value={groupBranch}
+                      onChange={(e) => setGroupBranch(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      {branches.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Target Subject
+                    </label>
+                    <select
+                      value={groupSubject}
+                      onChange={(e) => setGroupSubject(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                    >
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-slate-500">
                     Columns: <code>name,level,teacher,intelligence</code>
