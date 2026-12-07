@@ -110,7 +110,7 @@ export function ManageGroups() {
   const loadData = useCallback(async () => {
     const [groupsRes, teachersRes, allStudentsRes] = await Promise.all([
       supabase.from('groups').select('*').order('name'),
-      supabase.from('profiles').select('*').eq('role', 'teacher').order('display_name'),
+      supabase.from('profiles').select('*').in('role', ['teacher', 'super_admin']).order('display_name'),
       supabase.from('students').select('id, group_id'),
     ]);
 
