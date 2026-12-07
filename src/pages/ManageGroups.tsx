@@ -108,10 +108,9 @@ export function ManageGroups() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadData = useCallback(async () => {
-    const [groupsRes, teachersRes, allStudentsRes] = await Promise.all([
+    const [groupsRes, teachersRes] = await Promise.all([
       supabase.from('groups').select('*').order('name'),
       supabase.from('profiles').select('*').in('role', ['teacher', 'super_admin']).order('display_name'),
-      supabase.from('students').select('id, group_id'),
     ]);
 
     const loadedGroups = (groupsRes.data as Group[]) || [];
@@ -121,10 +120,26 @@ export function ManageGroups() {
     for (const g of loadedGroups) {
       countsMap[g.id] = 0;
     }
-    for (const row of (allStudentsRes.data as { id: string; group_id: string | null }[]) || []) {
-      if (row.group_id) {
-        countsMap[row.group_id] = (countsMap[row.group_id] ?? 0) + 1;
+
+    // جلب كل الطلاب على دفعات لتجاوز حد الـ 1000 صف الافتراضي في Supabase
+    const pageSize = 1000;
+    let from = 0;
+    while (true) {
+      const { data: batch, error } = await supabase
+        .from('students')
+        .select('id, group_id')
+        .range(from, from + pageSize - 1);
+
+      if (error || !batch || batch.length === 0) break;
+
+      for (const row of batch as { id: string; group_id: string | null }[]) {
+        if (row.group_id) {
+          countsMap[row.group_id] = (countsMap[row.group_id] ?? 0) + 1;
+        }
       }
+
+      if (batch.length < pageSize) break;
+      from += pageSize;
     }
 
     setGroups(loadedGroups);
