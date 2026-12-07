@@ -156,11 +156,10 @@ export function Dashboard() {
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
 
   const loadData = useCallback(async () => {
-    const [groupsRes, teachersRes, studentsRes, reportsRes, allSessionsRes, examsRes] =
+    const [groupsRes, teachersRes, reportsRes, allSessionsRes, examsRes] =
       await Promise.all([
         supabase.from('groups').select('*').order('name'),
         supabase.from('profiles').select('*').order('display_name'),
-        supabase.from('students').select('*'),
         supabase
           .from('sessions')
           .select('*, group:groups(*)')
@@ -173,6 +172,23 @@ export function Dashboard() {
         supabase.from('exams').select('*, group:groups(*)').order('exam_date'),
       ]);
 
+    const allStudents: Student[] = [];
+    const pageSize = 1000;
+    let from = 0;
+
+    while (true) {
+      const { data: batch, error: studentsError } = await supabase
+        .from('students')
+        .select('*')
+        .range(from, from + pageSize - 1);
+
+      if (studentsError || !batch || batch.length === 0) break;
+      allStudents.push(...(batch as Student[]));
+
+      if (batch.length < pageSize) break;
+      from += pageSize;
+    }
+
     const loadedGroups = (groupsRes.data as GroupWithCourses[]) || [];
     const loadedTeachers = ((teachersRes.data as Profile[]) || []).filter(
       (t) => t.role === 'teacher'
@@ -180,7 +196,7 @@ export function Dashboard() {
 
     setGroups(loadedGroups);
     setTeachers(loadedTeachers);
-    setStudents((studentsRes.data as Student[]) || []);
+    setStudents(allStudents);
     setRecentReports((reportsRes.data as ExtendedSessionReport[]) || []);
     setAllGroupSessions((allSessionsRes.data as ExtendedSessionReport[]) || []);
     setExams((examsRes.data as (Exam & { group: GroupWithCourses })[]) || []);
