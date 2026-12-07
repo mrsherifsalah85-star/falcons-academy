@@ -19,7 +19,14 @@ import {
   Plus,
   Trash2,
   Layers,
+  MapPin,
 } from 'lucide-react';
+
+interface BranchItem {
+  id: string;
+  name: string;
+  created_at?: string;
+}
 
 interface SubjectItem {
   id: string;
@@ -30,9 +37,10 @@ interface SubjectItem {
 type PaceStatus = 'on_time' | 'delayed' | 'faster' | 'not_started';
 type SubjectDashboardStep = 'teachers' | 'groups' | 'group_detail';
 
-interface GroupWithCourses extends Group {
+interface GroupWithRelations extends Group {
   teacher_id?: string | null;
   subject_id?: string | null;
+  branch_id?: string | null;
   course1_name?: string | null;
   course1_title?: string | null;
   course_1_name?: string | null;
@@ -52,11 +60,11 @@ interface GroupWithCourses extends Group {
 interface ExtendedSessionReport extends SessionReport {
   course1_active?: boolean | null;
   course2_active?: boolean | null;
-  group?: GroupWithCourses;
+  group?: GroupWithRelations;
 }
 
 function resolveCourseLabel(
-  group: GroupWithCourses,
+  group: GroupWithRelations,
   courseIndex: 1 | 2
 ): string {
   const candidates =
@@ -151,7 +159,10 @@ function evaluateCoursePace(params: {
 
 export function Dashboard() {
   const [loading, setLoading] = useState(true);
+  const [branches, setBranches] = useState<BranchItem[]>([]);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
+
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
 
   const [newSubjectName, setNewSubjectName] = useState('');
@@ -161,12 +172,12 @@ export function Dashboard() {
     text: string;
   } | null>(null);
 
-  const [groups, setGroups] = useState<GroupWithCourses[]>([]);
+  const [groups, setGroups] = useState<GroupWithRelations[]>([]);
   const [teachers, setTeachers] = useState<Profile[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [recentReports, setRecentReports] = useState<ExtendedSessionReport[]>([]);
   const [allGroupSessions, setAllGroupSessions] = useState<ExtendedSessionReport[]>([]);
-  const [exams, setExams] = useState<(Exam & { group?: GroupWithCourses })[]>([]);
+  const [exams, setExams] = useState<(Exam & { group?: GroupWithRelations })[]>([]);
   const [allEvaluations, setAllEvaluations] = useState<
     (Evaluation & { quiz_max_score?: number })[]
   >([]);
@@ -176,22 +187,30 @@ export function Dashboard() {
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
 
   const loadData = useCallback(async () => {
-    const [subjectsRes, groupsRes, teachersRes, reportsRes, allSessionsRes, examsRes] =
-      await Promise.all([
-        supabase.from('subjects').select('*').order('name'),
-        supabase.from('groups').select('*').order('name'),
-        supabase.from('profiles').select('*').order('display_name'),
-        supabase
-          .from('sessions')
-          .select('*, group:groups(*)')
-          .order('report_date', { ascending: false })
-          .limit(100),
-        supabase
-          .from('sessions')
-          .select('id, group_id, teacher_id, report_date, pace, course1_active, course2_active')
-          .order('report_date', { ascending: true }),
-        supabase.from('exams').select('*, group:groups(*)').order('exam_date'),
-      ]);
+    const [
+      branchesRes,
+      subjectsRes,
+      groupsRes,
+      teachersRes,
+      reportsRes,
+      allSessionsRes,
+      examsRes,
+    ] = await Promise.all([
+      supabase.from('branches').select('*').order('created_at', { ascending: true }),
+      supabase.from('subjects').select('*').order('name'),
+      supabase.from('groups').select('*').order('name'),
+      supabase.from('profiles').select('*').order('display_name'),
+      supabase
+        .from('sessions')
+        .select('*, group:groups(*)')
+        .order('report_date', { ascending: false })
+        .limit(100),
+      supabase
+        .from('sessions')
+        .select('id, group_id, teacher_id, report_date, pace, course1_active, course2_active')
+        .order('report_date', { ascending: true }),
+      supabase.from('exams').select('*, group:groups(*)').order('exam_date'),
+    ]);
 
     const allStudents: Student[] = [];
     const pageSize = 1000;
@@ -210,19 +229,21 @@ export function Dashboard() {
       from += pageSize;
     }
 
+    const loadedBranches = (branchesRes.data as BranchItem[]) || [];
     const loadedSubjects = (subjectsRes.data as SubjectItem[]) || [];
-    const loadedGroups = (groupsRes.data as GroupWithCourses[]) || [];
+    const loadedGroups = (groupsRes.data as GroupWithRelations[]) || [];
     const loadedTeachers = ((teachersRes.data as Profile[]) || []).filter(
       (t) => t.role === 'teacher'
     );
 
+    setBranches(loadedBranches);
     setSubjects(loadedSubjects);
     setGroups(loadedGroups);
     setTeachers(loadedTeachers);
     setStudents(allStudents);
     setRecentReports((reportsRes.data as ExtendedSessionReport[]) || []);
     setAllGroupSessions((allSessionsRes.data as ExtendedSessionReport[]) || []);
-    setExams((examsRes.data as (Exam & { group: GroupWithCourses })[]) || []);
+    setExams((examsRes.data as (Exam & { group: GroupWithRelations })[]) || []);
 
     if (reportsRes.data && reportsRes.data.length > 0) {
       const reportIds = reportsRes.data.map((r) => r.id);
@@ -276,10 +297,13 @@ export function Dashboard() {
   };
 
   const handleDeleteSubject = async (subj: SubjectItem) => {
-    const linkedGroupsCount = groups.filter((g) => g.subject_id === subj.id).length;
+    const linkedGroupsCount = groups.filter(
+      (g) => g.subject_id === subj.id && (!selectedBranchId || g.branch_id === selectedBranchId)
+    ).length;
+
     const msg =
       linkedGroupsCount > 0
-        ? `Delete "${subj.name}"? (${linkedGroupsCount} group(s) will become unassigned from this subject.)`
+        ? `Delete "${subj.name}"? (${linkedGroupsCount} group(s) in this branch will become unassigned from this subject.)`
         : `Delete subject "${subj.name}"?`;
 
     if (!confirm(msg)) return;
@@ -300,29 +324,36 @@ export function Dashboard() {
     setSubjectFeedback({ type: 'success', text: `Removed "${subj.name}".` });
   };
 
+  const selectedBranch = useMemo(
+    () => branches.find((b) => b.id === selectedBranchId) || null,
+    [branches, selectedBranchId]
+  );
+
   const selectedSubject = useMemo(
     () => subjects.find((s) => s.id === selectedSubjectId) || null,
     [subjects, selectedSubjectId]
   );
 
-  // Groups belonging to the selected subject
+  const branchGroups = useMemo(() => {
+    if (!selectedBranchId) return [];
+    return groups.filter((g) => g.branch_id === selectedBranchId);
+  }, [groups, selectedBranchId]);
+
   const subjectGroups = useMemo(() => {
-    if (!selectedSubjectId) return [];
-    return groups.filter((g) => g.subject_id === selectedSubjectId);
-  }, [groups, selectedSubjectId]);
+    if (!selectedBranchId || !selectedSubjectId) return [];
+    return branchGroups.filter((g) => g.subject_id === selectedSubjectId);
+  }, [branchGroups, selectedBranchId, selectedSubjectId]);
 
   const subjectGroupIds = useMemo(
     () => new Set(subjectGroups.map((g) => g.id)),
     [subjectGroups]
   );
 
-  // Students belonging to groups of the selected subject
   const subjectStudents = useMemo(
     () => students.filter((s) => s.group_id && subjectGroupIds.has(s.group_id)),
     [students, subjectGroupIds]
   );
 
-  // Teachers who have at least one group in the selected subject
   const subjectTeachers = useMemo(() => {
     const teacherIdsInSubject = new Set(
       subjectGroups.map((g) => g.teacher_id).filter(Boolean) as string[]
@@ -330,7 +361,6 @@ export function Dashboard() {
     return teachers.filter((t) => teacherIdsInSubject.has(t.id));
   }, [teachers, subjectGroups]);
 
-  // Exams belonging to groups of the selected subject
   const subjectExams = useMemo(
     () => exams.filter((ex) => ex.group_id && subjectGroupIds.has(ex.group_id)),
     [exams, subjectGroupIds]
@@ -432,6 +462,22 @@ export function Dashboard() {
     };
   }, [selectedGroup, subjectStudents, allGroupSessions, recentReports, allEvaluations]);
 
+  const handleOpenBranch = (branchId: string) => {
+    setSelectedBranchId(branchId);
+    setSelectedSubjectId(null);
+    setSelectedTeacherId('');
+    setSelectedGroupId('');
+    setStep('teachers');
+  };
+
+  const handleBackToBranches = () => {
+    setSelectedBranchId(null);
+    setSelectedSubjectId(null);
+    setSelectedTeacherId('');
+    setSelectedGroupId('');
+    setStep('teachers');
+  };
+
   const handleOpenSubject = (subjectId: string) => {
     setSelectedSubjectId(subjectId);
     setSelectedTeacherId('');
@@ -465,15 +511,91 @@ export function Dashboard() {
     );
   }
 
-  // STEP 0: Subjects Board (Entry screen of Dashboard)
+  // LEVEL 1: Branches Board (Sidi Bishr, Suyuf, Online)
+  if (!selectedBranch) {
+    return (
+      <div className="p-4 lg:p-6 max-w-5xl mx-auto space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Branches Dashboard</h1>
+          <p className="text-slate-500 text-sm mt-1">
+            Select a branch (Sidi Bishr, Suyuf, or Online) to browse its subjects, teachers, and
+            groups
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {branches.map((branch) => {
+            const bGroups = groups.filter((g) => g.branch_id === branch.id);
+            const bGroupIds = new Set(bGroups.map((g) => g.id));
+            const bStudentsCount = students.filter(
+              (st) => st.group_id && bGroupIds.has(st.group_id)
+            ).length;
+            const bTeachersCount = new Set(
+              bGroups.map((g) => g.teacher_id).filter(Boolean)
+            ).size;
+            const bSubjectsCount = new Set(
+              bGroups.map((g) => g.subject_id).filter(Boolean)
+            ).size;
+
+            return (
+              <div
+                key={branch.id}
+                onClick={() => handleOpenBranch(branch.id)}
+                className="bg-white rounded-xl shadow-sm border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all p-5 flex flex-col justify-between gap-4 cursor-pointer group"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                    <MapPin className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-lg font-bold text-slate-900 truncate group-hover:text-blue-600 transition-colors">
+                      {branch.name}
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {bSubjectsCount} {bSubjectsCount === 1 ? 'subject' : 'subjects'} ·{' '}
+                      {bTeachersCount} {bTeachersCount === 1 ? 'teacher' : 'teachers'} ·{' '}
+                      {bGroups.length} {bGroups.length === 1 ? 'group' : 'groups'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
+                    {bStudentsCount} {bStudentsCount === 1 ? 'Student' : 'Students'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-blue-600">
+                    Open Branch <ChevronRight className="w-4 h-4" />
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // LEVEL 2: Subjects inside Selected Branch
   if (!selectedSubject) {
     return (
       <div className="p-4 lg:p-6 max-w-5xl mx-auto space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Subjects Board</h1>
+            <button
+              type="button"
+              onClick={handleBackToBranches}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 mb-2 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Branches</span>
+            </button>
+
+            <h1 className="text-2xl font-bold text-slate-900">
+              {selectedBranch.name} — Subjects
+            </h1>
             <p className="text-slate-500 text-sm mt-1">
-              Select a subject to open its dashboard, or add/remove subjects
+              Select a subject in {selectedBranch.name} to view its teachers and groups, or
+              add/remove subjects
             </p>
           </div>
 
@@ -517,13 +639,13 @@ export function Dashboard() {
             <Layers className="w-12 h-12 mx-auto mb-3 text-slate-300" />
             <p className="font-semibold text-slate-700">No subjects yet</p>
             <p className="text-sm text-slate-400 mt-1">
-              Add your first subject above (such as English, Math, or Science).
+              Add a subject above to get started.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {subjects.map((subj) => {
-              const sGroups = groups.filter((g) => g.subject_id === subj.id);
+              const sGroups = branchGroups.filter((g) => g.subject_id === subj.id);
               const sGroupIds = new Set(sGroups.map((g) => g.id));
               const sStudentsCount = students.filter(
                 (st) => st.group_id && sGroupIds.has(st.group_id)
@@ -572,7 +694,7 @@ export function Dashboard() {
                       {sStudentsCount} {sStudentsCount === 1 ? 'Student' : 'Students'}
                     </span>
                     <span className="inline-flex items-center gap-1 font-semibold text-blue-600">
-                      Open Board <ChevronRight className="w-4 h-4" />
+                      Open Subject <ChevronRight className="w-4 h-4" />
                     </span>
                   </div>
                 </div>
@@ -584,7 +706,7 @@ export function Dashboard() {
     );
   }
 
-  // Selected Subject Dashboard View
+  // LEVEL 3: Selected Branch + Selected Subject Dashboard
   const today = new Date();
   const upcomingExams = subjectExams
     .map((e) => {
@@ -667,23 +789,34 @@ export function Dashboard() {
   return (
     <div className="p-4 lg:p-6 max-w-5xl mx-auto">
       <div className="mb-6">
-        <button
-          type="button"
-          onClick={handleBackToSubjects}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 mb-2 cursor-pointer"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span>Back to Subjects Board</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-3 mb-2">
+          <button
+            type="button"
+            onClick={handleBackToSubjects}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to {selectedBranch.name} Subjects</span>
+          </button>
+          <span className="text-slate-300">|</span>
+          <button
+            type="button"
+            onClick={handleBackToBranches}
+            className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+          >
+            All Branches
+          </button>
+        </div>
 
-        <h1 className="text-2xl font-bold text-slate-900">{selectedSubject.name} Dashboard</h1>
+        <h1 className="text-2xl font-bold text-slate-900">
+          {selectedBranch.name} · {selectedSubject.name}
+        </h1>
         <p className="text-slate-500 text-sm mt-1">
-          Tap a teacher in {selectedSubject.name} to view their groups, then tap a group to view
-          its analysis
+          Tap a teacher in {selectedSubject.name} ({selectedBranch.name}) to view their groups
         </p>
       </div>
 
-      {/* Top stats scoped to selected subject */}
+      {/* Top stats scoped to branch + subject */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
         <StatCard icon={Users} label="Total Groups" value={subjectGroups.length} color="blue" />
         <StatCard
@@ -713,7 +846,8 @@ export function Dashboard() {
 
             {subjectTeachers.length === 0 ? (
               <p className="text-sm text-slate-400 py-8 text-center">
-                No teachers with groups assigned in {selectedSubject.name} yet.
+                No teachers with groups assigned in {selectedSubject.name} ({selectedBranch.name})
+                yet.
               </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -837,7 +971,8 @@ export function Dashboard() {
                 {selectedGroup.name}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Subject: <strong>{selectedSubject.name}</strong> · Teacher:{' '}
+                Branch: <strong>{selectedBranch.name}</strong> · Subject:{' '}
+                <strong>{selectedSubject.name}</strong> · Teacher:{' '}
                 <strong>{selectedTeacher?.display_name || '—'}</strong> ·{' '}
                 {selectedGroupDetails.studentCount} students ·{' '}
                 {selectedGroupDetails.sessionsCount} sessions
@@ -899,12 +1034,12 @@ export function Dashboard() {
         )}
       </div>
 
-      {/* Upcoming Exam Alarms for Selected Subject */}
+      {/* Upcoming Exam Alarms for Selected Branch & Subject */}
       {upcomingExams.length > 0 && (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5">
           <h2 className="text-base font-semibold text-slate-900 mb-3 flex items-center gap-2">
             <AlertTriangle className="w-5 h-5 text-amber-500" />
-            Early Exam Alarms — {selectedSubject.name} (Next 14 Days)
+            Early Exam Alarms — {selectedBranch.name} · {selectedSubject.name} (Next 14 Days)
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {upcomingExams.map((exam) => (
