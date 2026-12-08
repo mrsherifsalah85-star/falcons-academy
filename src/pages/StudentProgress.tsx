@@ -9,9 +9,29 @@ import {
   ChevronDown,
   Info,
   X,
+  Award,
+  Activity,
+  Sparkles,
 } from 'lucide-react';
 
 type Metric = 'quiz' | 'dictation' | 'reading' | 'homework' | 'behavior';
+
+interface BranchItem {
+  id: string;
+  name: string;
+}
+
+interface SubjectItem {
+  id: string;
+  name: string;
+  branch_id?: string | null;
+}
+
+interface GroupWithBranch extends Group {
+  branch_id?: string | null;
+  subject_id?: string | null;
+  teacher_id?: string | null;
+}
 
 const METRICS: { value: Metric; label: string }[] = [
   { value: 'quiz', label: 'Quiz Score (%)' },
@@ -46,20 +66,32 @@ interface SeriesPoint {
   pace: string;
 }
 
-// Older records may hold text values; parse defensively so they never crash the chart.
 function toNumber(v: string | number | null | undefined): number | null {
   if (v === null || v === undefined || v === '') return null;
   const n = typeof v === 'number' ? v : Number(v);
   return Number.isFinite(n) ? n : null;
 }
 
+function getPointColor(val: number | null): string {
+  if (val === null) return 'rgb(148 163 184)';
+  if (val >= 75) return 'rgb(16 185 129)';
+  if (val >= 50) return 'rgb(245 158 11)';
+  return 'rgb(239 68 68)';
+}
+
 export function StudentProgress() {
   const { profile } = useAuth();
   const [loading, setLoading] = useState(true);
-  const [groups, setGroups] = useState<Group[]>([]);
+  const [branches, setBranches] = useState<BranchItem[]>([]);
+  const [subjects, setSubjects] = useState<SubjectItem[]>([]);
+  const [groups, setGroups] = useState<GroupWithBranch[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
+
+  const [selectedBranchId, setSelectedBranchId] = useState('');
+  const [selectedSubjectId, setSelectedSubjectId] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState('');
+
   const [metric, setMetric] = useState<Metric>('quiz');
   const [series, setSeries] = useState<SeriesPoint[]>([]);
   const [loadingSeries, setLoadingSeries] = useState(false);
@@ -70,9 +102,13 @@ export function StudentProgress() {
   const isSubAdmin = profile?.role === 'sub_admin';
   const canViewAllGroups = isSuperAdmin || Boolean(profile?.permissions?.view_all_groups);
 
-  const loadGroups = useCallback(async () => {
+  const loadHierarchyAndGroups = useCallback(async () => {
     if (!profile?.id) {
+      setBranches([]);
+      setSubjects([]);
       setGroups([]);
+      setSelectedBranchId('');
+      setSelectedSubjectId('');
       setSelectedGroupId('');
       setLoading(false);
       return;
@@ -81,27 +117,27 @@ export function StudentProgress() {
     setLoading(true);
 
     try {
+      const [{ data: branchRows }, { data: subjectRows }] = await Promise.all([
+        supabase.from('branches').select('id, name').order('created_at', { ascending: true }),
+        supabase.from('subjects').select('id, name, branch_id').order('name'),
+      ]);
+
+      setBranches((branchRows as BranchItem[]) || []);
+      setSubjects((subjectRows as SubjectItem[]) || []);
+
+      let nextGroups: GroupWithBranch[] = [];
+
       if (canViewAllGroups) {
         const { data } = await supabase.from('groups').select('*').order('name');
-        const nextGroups = (data as Group[]) || [];
-        setGroups(nextGroups);
-        setSelectedGroupId((prev) => (nextGroups.some((g) => g.id === prev) ? prev : ''));
-        return;
-      }
-
-      if (isTeacher) {
+        nextGroups = (data as GroupWithBranch[]) || [];
+      } else if (isTeacher) {
         const { data } = await supabase
           .from('groups')
           .select('*')
           .eq('teacher_id', profile.id)
           .order('name');
-        const nextGroups = (data as Group[]) || [];
-        setGroups(nextGroups);
-        setSelectedGroupId((prev) => (nextGroups.some((g) => g.id === prev) ? prev : ''));
-        return;
-      }
-
-      if (isSubAdmin) {
+        nextGroups = (data as GroupWithBranch[]) || [];
+      } else if (isSubAdmin) {
         const { data: assignments } = await supabase
           .from('assistant_groups')
           .select('group_id')
@@ -115,38 +151,50 @@ export function StudentProgress() {
           )
         );
 
-        if (allowedGroupIds.length === 0) {
-          setGroups([]);
-          setSelectedGroupId('');
-          return;
+        if (allowedGroupIds.length > 0) {
+          const { data } = await supabase
+            .from('groups')
+            .select('*')
+            .in('id', allowedGroupIds)
+            .order('name');
+          nextGroups = (data as GroupWithBranch[]) || [];
         }
-
-        const { data } = await supabase
-          .from('groups')
-          .select('*')
-          .in('id', allowedGroupIds)
-          .order('name');
-
-        const nextGroups = (data as Group[]) || [];
-        setGroups(nextGroups);
-        setSelectedGroupId((prev) => (nextGroups.some((g) => g.id === prev) ? prev : ''));
-        return;
       }
 
-      setGroups([]);
-      setSelectedGroupId('');
+      setGroups(nextGroups);
+      setSelectedGroupId((prev) => (nextGroups.some((g) => g.id === prev) ? prev : ''));
     } finally {
       setLoading(false);
     }
   }, [profile?.id, profile?.permissions, canViewAllGroups, isTeacher, isSubAdmin]);
 
   useEffect(() => {
-    loadGroups();
-  }, [loadGroups]);
+    loadHierarchyAndGroups();
+  }, [loadHierarchyAndGroups]);
 
-  // Load students for the selected group (only if allowed in current groups)
+  const availableSubjects = useMemo(() => {
+    if (!selectedBranchId) return subjects;
+    return subjects.filter((s) => !s.branch_id || s.branch_id === selectedBranchId);
+  }, [subjects, selectedBranchId]);
+
+  const filteredGroups = useMemo(() => {
+    return groups.filter((g) => {
+      if (selectedBranchId && g.branch_id !== selectedBranchId) return false;
+      if (selectedSubjectId && g.subject_id !== selectedSubjectId) return false;
+      return true;
+    });
+  }, [groups, selectedBranchId, selectedSubjectId]);
+
   useEffect(() => {
-    const isAllowedGroup = groups.some((g) => g.id === selectedGroupId);
+    if (selectedGroupId && !filteredGroups.some((g) => g.id === selectedGroupId)) {
+      setSelectedGroupId('');
+      setSelectedStudentId('');
+    }
+  }, [filteredGroups, selectedGroupId]);
+
+  // Load students for the selected group
+  useEffect(() => {
+    const isAllowedGroup = filteredGroups.some((g) => g.id === selectedGroupId);
     if (!selectedGroupId || !isAllowedGroup) {
       setStudents([]);
       setSelectedStudentId('');
@@ -162,7 +210,7 @@ export function StudentProgress() {
         setStudents((data as Student[]) || []);
         setSelectedStudentId('');
       });
-  }, [selectedGroupId, groups]);
+  }, [selectedGroupId, filteredGroups]);
 
   // Load series when a student + metric is selected
   useEffect(() => {
@@ -231,21 +279,85 @@ export function StudentProgress() {
 
   const sortedSeries = useMemo(() => series, [series]);
 
+  const summaryStats = useMemo(() => {
+    const valid = sortedSeries
+      .map((p) => p.value)
+      .filter((v): v is number => v !== null);
+
+    if (valid.length === 0) {
+      return { avg: null, best: null, latest: null, count: sortedSeries.length };
+    }
+
+    const avg = Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
+    const best = Math.max(...valid);
+    const latest = valid[valid.length - 1];
+    return { avg, best, latest, count: sortedSeries.length };
+  }, [sortedSeries]);
+
   return (
     <div className="p-4 lg:p-6 max-w-5xl mx-auto">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
-          <LineChartIcon className="w-6 h-6 text-emerald-600" />
+          <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-sm">
+            <LineChartIcon className="w-5 h-5" />
+          </span>
           Student Progress
         </h1>
         <p className="text-slate-500 text-sm mt-1">
-          Visualize a student&apos;s performance across saved sessions over time.
+          Browse by branch, subject, and group to visualize a student&apos;s performance over time.
         </p>
       </div>
 
-      {/* Filters */}
+      {/* Filters: Branch -> Subject -> Group -> Student -> Metric */}
       <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Branch</label>
+            <div className="relative">
+              <select
+                value={selectedBranchId}
+                onChange={(e) => {
+                  setSelectedBranchId(e.target.value);
+                  setSelectedSubjectId('');
+                  setSelectedGroupId('');
+                  setSelectedStudentId('');
+                }}
+                className="w-full appearance-none px-3 py-2.5 pr-9 rounded-lg border border-slate-300 text-sm font-medium text-slate-800 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none"
+              >
+                <option value="">All branches</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-500 mb-1">Subject</label>
+            <div className="relative">
+              <select
+                value={selectedSubjectId}
+                onChange={(e) => {
+                  setSelectedSubjectId(e.target.value);
+                  setSelectedGroupId('');
+                  setSelectedStudentId('');
+                }}
+                className="w-full appearance-none px-3 py-2.5 pr-9 rounded-lg border border-slate-300 text-sm font-medium text-slate-800 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none"
+              >
+                <option value="">All subjects</option>
+                {availableSubjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-slate-500 mb-1">Group</label>
             <div className="relative">
@@ -254,8 +366,8 @@ export function StudentProgress() {
                 onChange={(e) => setSelectedGroupId(e.target.value)}
                 className="w-full appearance-none px-3 py-2.5 pr-9 rounded-lg border border-slate-300 text-sm font-medium text-slate-800 bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none"
               >
-                <option value="">All groups</option>
-                {groups.map((g) => (
+                <option value="">Select a group...</option>
+                {filteredGroups.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
                     {g.level ? ` — ${g.level}` : ''}
@@ -316,7 +428,7 @@ export function StudentProgress() {
           <EmptyState
             icon={<LineChartIcon className="w-12 h-12 mx-auto mb-3 text-slate-300" />}
             title="No student selected"
-            subtitle="Pick a group and student above to see their progress over time."
+            subtitle="Pick a branch, subject, group, and student above to see their progress over time."
           />
         ) : loadingSeries ? (
           <div className="flex items-center justify-center py-20">
@@ -333,12 +445,55 @@ export function StudentProgress() {
             }
           />
         ) : (
-          <ProgressChart
-            series={sortedSeries}
-            metric={metric}
-            hover={hover}
-            setHover={setHover}
-          />
+          <div className="space-y-5">
+            {/* Vibrant KPI Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-xl bg-gradient-to-br from-emerald-50 to-teal-50/70 border border-emerald-200/80 p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-emerald-700">
+                  <span>Average</span>
+                  <Activity className="w-3.5 h-3.5" />
+                </div>
+                <p className="text-xl font-bold text-slate-900 mt-1">
+                  {summaryStats.avg !== null ? `${summaryStats.avg}%` : '—'}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-gradient-to-br from-blue-50 to-indigo-50/70 border border-blue-200/80 p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-blue-700">
+                  <span>Latest</span>
+                  <Sparkles className="w-3.5 h-3.5" />
+                </div>
+                <p className="text-xl font-bold text-slate-900 mt-1">
+                  {summaryStats.latest !== null ? `${summaryStats.latest}%` : '—'}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-gradient-to-br from-amber-50 to-yellow-50/70 border border-amber-200/80 p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-amber-700">
+                  <span>Best Score</span>
+                  <Award className="w-3.5 h-3.5" />
+                </div>
+                <p className="text-xl font-bold text-slate-900 mt-1">
+                  {summaryStats.best !== null ? `${summaryStats.best}%` : '—'}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-slate-600">
+                  <span>Logged Sessions</span>
+                  <TrendingUp className="w-3.5 h-3.5" />
+                </div>
+                <p className="text-xl font-bold text-slate-900 mt-1">{summaryStats.count}</p>
+              </div>
+            </div>
+
+            <ProgressChart
+              series={sortedSeries}
+              metric={metric}
+              hover={hover}
+              setHover={setHover}
+            />
+          </div>
         )}
       </div>
     </div>
@@ -375,18 +530,16 @@ function ProgressChart({
   setHover: (h: { x: number; y: number; point: SeriesPoint } | null) => void;
 }) {
   const width = 760;
-  const height = 320;
-  const padding = { top: 20, right: 20, bottom: 44, left: 48 };
+  const height = 330;
+  const padding = { top: 22, right: 22, bottom: 46, left: 48 };
   const innerW = width - padding.left - padding.right;
   const innerH = height - padding.top - padding.bottom;
 
   const validPoints = series.filter((p) => p.value !== null);
   const hasAny = validPoints.length > 0;
 
-  // X scale: index-based, spread across all series points
   const xFor = (i: number) =>
     padding.left + (series.length <= 1 ? innerW / 2 : (i / (series.length - 1)) * innerW);
-  // Y scale: 0..100 -> bottom..top
   const yFor = (v: number) =>
     padding.top + innerH - (Math.max(0, Math.min(100, v)) / 100) * innerH;
 
@@ -405,21 +558,20 @@ function ProgressChart({
   const areaPath = useMemo(() => {
     if (!hasAny) return '';
     const pts = series
-      .filter((p) => p.value !== null)
-      .map((p) => ({ p, idx: series.indexOf(p) }));
+      .map((p, idx) => ({ p, idx }))
+      .filter((item): item is { p: SeriesPoint & { value: number }; idx: number } => item.p.value !== null);
     if (pts.length === 0) return '';
     const top = pts
-      .map(
-        (pt) =>
-          `${pt.idx === 0 ? 'M' : 'L'} ${xFor(pt.idx).toFixed(2)} ${yFor(pt.p.value!).toFixed(2)}`
-      )
+      .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${xFor(pt.idx).toFixed(2)} ${yFor(pt.p.value).toFixed(2)}`)
       .join(' ');
     const lastIdx = pts[pts.length - 1].idx;
     const firstIdx = pts[0].idx;
-    return `${top} L ${xFor(lastIdx).toFixed(2)} ${padding.top + innerH} L ${xFor(firstIdx).toFixed(2)} ${padding.top + innerH} Z`;
+    const baseY = padding.top + innerH;
+    return `${top} L ${xFor(lastIdx).toFixed(2)} ${baseY} L ${xFor(firstIdx).toFixed(2)} ${baseY} Z`;
   }, [series, hasAny]);
 
   const gridLines = [0, 25, 50, 75, 100];
+  const targetY = yFor(75);
 
   return (
     <div className="relative w-full overflow-x-auto">
@@ -429,9 +581,15 @@ function ProgressChart({
         onMouseLeave={() => setHover(null)}
       >
         <defs>
-          <linearGradient id="progressArea" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="rgb(16 185 129)" stopOpacity="0.22" />
+          <linearGradient id="vibrantProgressArea" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="rgb(16 185 129)" stopOpacity="0.32" />
+            <stop offset="55%" stopColor="rgb(20 184 166)" stopOpacity="0.11" />
             <stop offset="100%" stopColor="rgb(16 185 129)" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id="vibrantLineStroke" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="rgb(16 185 129)" />
+            <stop offset="50%" stopColor="rgb(6 182 212)" />
+            <stop offset="100%" stopColor="rgb(16 185 129)" />
           </linearGradient>
         </defs>
 
@@ -461,15 +619,27 @@ function ProgressChart({
           );
         })}
 
-        {/* Area + line */}
+        {/* Benchmark line at 75 */}
+        <line
+          x1={padding.left}
+          y1={targetY}
+          x2={width - padding.right}
+          y2={targetY}
+          stroke="rgb(16 185 129)"
+          strokeOpacity={0.35}
+          strokeDasharray="5 5"
+          strokeWidth={1.25}
+        />
+
+        {/* Area + vibrant line */}
         {hasAny && (
           <>
-            <path d={areaPath} fill="url(#progressArea)" />
+            <path d={areaPath} fill="url(#vibrantProgressArea)" />
             <path
               d={linePath}
               fill="none"
-              stroke="rgb(16 185 129)"
-              strokeWidth={2.5}
+              stroke="url(#vibrantLineStroke)"
+              strokeWidth={3}
               strokeLinejoin="round"
               strokeLinecap="round"
             />
@@ -481,20 +651,33 @@ function ProgressChart({
           const cx = xFor(i);
           const hasValue = p.value !== null;
           const cy = hasValue ? yFor(p.value!) : padding.top + innerH;
+          const dotColor = getPointColor(p.value);
+          const isHovered = hover?.point === p;
+
           return (
             <g key={i}>
               {hasValue && (
-                <circle
-                  cx={cx}
-                  cy={cy}
-                  r={hover?.point === p ? 6 : 4}
-                  fill="white"
-                  stroke="rgb(16 185 129)"
-                  strokeWidth={2.5}
-                  className="transition-all"
-                />
+                <>
+                  {isHovered && (
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={10}
+                      fill={dotColor}
+                      fillOpacity={0.2}
+                    />
+                  )}
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={isHovered ? 6 : 4.5}
+                    fill="white"
+                    stroke={dotColor}
+                    strokeWidth={2.75}
+                    className="transition-all"
+                  />
+                </>
               )}
-              {/* X label */}
               <text
                 x={cx}
                 y={height - padding.bottom + 20}
@@ -504,7 +687,6 @@ function ProgressChart({
               >
                 {p.label}
               </text>
-              {/* Invisible hit area */}
               <rect
                 x={cx - innerW / Math.max(series.length, 1) / 2}
                 y={padding.top}
@@ -525,8 +707,8 @@ function ProgressChart({
             y1={padding.top}
             x2={hover.x}
             y2={padding.top + innerH}
-            stroke="rgb(203 213 225)"
-            strokeWidth={1}
+            stroke="rgb(148 163 184)"
+            strokeWidth={1.2}
             strokeDasharray="3 3"
           />
         )}
@@ -543,11 +725,25 @@ function ProgressChart({
         />
       )}
 
-      <div className="mt-3 flex items-center justify-center gap-2 text-xs text-slate-400">
-        <TrendingUp className="w-3.5 h-3.5" />
-        {metric === 'quiz' || metric === 'dictation'
-          ? `Scores shown as a percentage of each session max score (${metric === 'quiz' ? 'quiz' : 'dictation'}).`
-          : 'Ordinal metrics mapped to a 0–100 scale.'}
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-4 text-xs text-slate-500">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
+          Strong (75%+)
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" />
+          Moderate (50–74%)
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block" />
+          Needs Attention (&lt;50%)
+        </span>
+        <span className="inline-flex items-center gap-1 text-slate-400">
+          <TrendingUp className="w-3.5 h-3.5" />
+          {metric === 'quiz' || metric === 'dictation'
+            ? `Percentage of each session max score (${metric === 'quiz' ? 'quiz' : 'dictation'}).`
+            : 'Ordinal metrics mapped to a 0–100 scale.'}
+        </span>
       </div>
     </div>
   );
@@ -583,7 +779,6 @@ function Tooltip({
       ? `${point.raw} (${point.value}/100)`
       : `${point.raw}/${point.maxScore} (${point.value}%)`;
 
-  // Position tooltip relative to the chart container. Flip horizontally near edges.
   const flip = leftPct > 0.72;
   const style: React.CSSProperties = {
     left: `${leftPct * 100}%`,
