@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import type { Profile, AuthorizedUser } from '@/types';
@@ -21,14 +21,22 @@ import {
   FileSpreadsheet,
   Download,
   Users,
+  Search,
+  MapPin,
 } from 'lucide-react';
 
 type StaffRole = 'super_admin' | 'sub_admin' | 'teacher';
+
+interface BranchOption {
+  id: string;
+  name: string;
+}
 
 interface GroupOption {
   id: string;
   name: string;
   level?: string | null;
+  branch_id?: string | null;
 }
 
 interface ParsedStaffRow {
@@ -76,8 +84,8 @@ function splitCsvLine(line: string, delimiter: string): string[] {
 function rowsToStaffList(matrix: string[][]): ParsedStaffRow[] {
   if (!matrix.length) return [];
 
-  const nonEmptyRows = matrix.filter((r) =>
-    Array.isArray(r) && r.some((cell) => String(cell ?? '').trim() !== '')
+  const nonEmptyRows = matrix.filter(
+    (r) => Array.isArray(r) && r.some((cell) => String(cell ?? '').trim() !== '')
   );
   if (!nonEmptyRows.length) return [];
 
@@ -91,9 +99,15 @@ function rowsToStaffList(matrix: string[][]): ParsedStaffRow[] {
   let roleIdx = 2;
 
   if (hasHeader) {
-    const foundEmail = firstRow.findIndex((h) => h.includes('email') || h.includes('mail') || h.includes('البريد'));
-    const foundName = firstRow.findIndex((h) => h === 'name' || h.includes('display') || h.includes('الاسم'));
-    const foundRole = firstRow.findIndex((h) => h.includes('role') || h.includes('الدور') || h.includes('الصلاحية'));
+    const foundEmail = firstRow.findIndex(
+      (h) => h.includes('email') || h.includes('mail') || h.includes('البريد')
+    );
+    const foundName = firstRow.findIndex(
+      (h) => h === 'name' || h.includes('display') || h.includes('الاسم')
+    );
+    const foundRole = firstRow.findIndex(
+      (h) => h.includes('role') || h.includes('الدور') || h.includes('الصلاحية')
+    );
     emailIdx = foundEmail >= 0 ? foundEmail : 0;
     nameIdx = foundName >= 0 ? foundName : 1;
     roleIdx = foundRole >= 0 ? foundRole : 2;
@@ -135,10 +149,15 @@ async function parseCsvFile(file: File): Promise<ParsedStaffRow[]> {
 export function ManageStaff() {
   const { profile: currentUser } = useAuth();
   const [staff, setStaff] = useState<Profile[]>([]);
+  const [branches, setBranches] = useState<BranchOption[]>([]);
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [assignedCountsByStaff, setAssignedCountsByStaff] = useState<Record<string, number>>({});
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [loadingGroupsForEdit, setLoadingGroupsForEdit] = useState(false);
+
+  // Branch & search filter inside Assigned Groups
+  const [groupBranchFilter, setGroupBranchFilter] = useState<string>('all');
+  const [groupSearchQuery, setGroupSearchQuery] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -166,15 +185,17 @@ export function ManageStaff() {
   const [authError, setAuthError] = useState('');
 
   const loadStaff = useCallback(async () => {
-    const [profilesRes, authorizedRes, groupsRes, assignmentsRes] = await Promise.all([
+    const [profilesRes, authorizedRes, branchesRes, groupsRes, assignmentsRes] = await Promise.all([
       supabase.from('profiles').select('*').order('created_at'),
       supabase.from('authorized_users').select('*').order('created_at'),
-      supabase.from('groups').select('id, name, level').order('name'),
+      supabase.from('branches').select('id, name').order('created_at', { ascending: true }),
+      supabase.from('groups').select('id, name, level, branch_id').order('name'),
       supabase.from('assistant_groups').select('assistant_id, group_id'),
     ]);
 
     setStaff((profilesRes.data as Profile[]) || []);
     setAuthorized((authorizedRes.data as AuthorizedUser[]) || []);
+    setBranches((branchesRes.data as BranchOption[]) || []);
     setGroups((groupsRes.data as GroupOption[]) || []);
 
     const counts: Record<string, number> = {};
@@ -191,6 +212,26 @@ export function ManageStaff() {
   useEffect(() => {
     loadStaff();
   }, [loadStaff]);
+
+  const branchNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    branches.forEach((b) => map.set(b.id, b.name));
+    return map;
+  }, [branches]);
+
+  const filteredGroupsForEdit = useMemo(() => {
+    const q = groupSearchQuery.trim().toLowerCase();
+    return groups.filter((g) => {
+      if (groupBranchFilter !== 'all' && g.branch_id !== groupBranchFilter) return false;
+      if (!q) return true;
+      const bName = (g.branch_id ? branchNameMap.get(g.branch_id) : '') || '';
+      return (
+        g.name.toLowerCase().includes(q) ||
+        (g.level || '').toLowerCase().includes(q) ||
+        bName.toLowerCase().includes(q)
+      );
+    });
+  }, [groups, groupBranchFilter, groupSearchQuery, branchNameMap]);
 
   const syncSubAdminGroups = async (staffId: string, nextRole: StaffRole, groupIds: string[]) => {
     const { error: deleteError } = await supabase
@@ -218,6 +259,8 @@ export function ManageStaff() {
     setRole('teacher');
     setPermissions({});
     setSelectedGroupIds([]);
+    setGroupBranchFilter('all');
+    setGroupSearchQuery('');
     setLoadingGroupsForEdit(false);
     setSaveError('');
     setImportedFileName('');
@@ -238,7 +281,9 @@ export function ManageStaff() {
 
     if (!file.name.toLowerCase().endsWith('.csv')) {
       setImportedRows([]);
-      setSaveError('Please upload a .csv file (you can export any Excel sheet as CSV via File > Save As > CSV).');
+      setSaveError(
+        'Please upload a .csv file (you can export any Excel sheet as CSV via File > Save As > CSV).'
+      );
       return;
     }
 
@@ -302,7 +347,9 @@ export function ManageStaff() {
 
       await loadStaff();
       setImportSummary(
-        `Added ${newRows.length} staff member(s)${skippedCount > 0 ? ` (${skippedCount} already existed and were skipped)` : ''}.`
+        `Added ${newRows.length} staff member(s)${
+          skippedCount > 0 ? ` (${skippedCount} already existed and were skipped)` : ''
+        }.`
       );
       setTimeout(() => {
         resetModal();
@@ -328,9 +375,9 @@ export function ManageStaff() {
         is_active: true,
       });
       if (error) {
-        throw new Error(error.code === '23505'
-          ? 'This email is already on the access list.'
-          : error.message);
+        throw new Error(
+          error.code === '23505' ? 'This email is already on the access list.' : error.message
+        );
       }
 
       await loadStaff();
@@ -351,6 +398,8 @@ export function ManageStaff() {
     setRole(initialRole);
     setPermissions({ ...p.permissions });
     setSelectedGroupIds([]);
+    setGroupBranchFilter('all');
+    setGroupSearchQuery('');
     setSaveError('');
     setShowModal(true);
 
@@ -406,11 +455,13 @@ export function ManageStaff() {
       await supabase.from('assistant_groups').delete().eq('assistant_id', p.id);
       setAssignedCountsByStaff((prev) => ({ ...prev, [p.id]: 0 }));
     }
-    setStaff(staff.map((s) => (
-      s.id === p.id
-        ? { ...s, role: newRole, permissions: newRole !== 'sub_admin' ? {} : s.permissions }
-        : s
-    )));
+    setStaff(
+      staff.map((s) =>
+        s.id === p.id
+          ? { ...s, role: newRole, permissions: newRole !== 'sub_admin' ? {} : s.permissions }
+          : s
+      )
+    );
   };
 
   const handleTogglePermission = (key: string) => {
@@ -421,6 +472,16 @@ export function ManageStaff() {
     setSelectedGroupIds((prev) =>
       prev.includes(groupId) ? prev.filter((id) => id !== groupId) : [...prev, groupId]
     );
+  };
+
+  const handleSelectFilteredGroups = () => {
+    const ids = filteredGroupsForEdit.map((g) => g.id);
+    setSelectedGroupIds((prev) => Array.from(new Set([...prev, ...ids])));
+  };
+
+  const handleClearFilteredGroups = () => {
+    const removeSet = new Set(filteredGroupsForEdit.map((g) => g.id));
+    setSelectedGroupIds((prev) => prev.filter((id) => !removeSet.has(id)));
   };
 
   const handleAddAuthorized = async () => {
@@ -436,9 +497,9 @@ export function ManageStaff() {
         is_active: true,
       });
       if (error) {
-        setAuthError(error.code === '23505'
-          ? 'This email is already on the access list.'
-          : error.message);
+        setAuthError(
+          error.code === '23505' ? 'This email is already on the access list.' : error.message
+        );
         return;
       }
       setAuthEmail('');
@@ -460,18 +521,20 @@ export function ManageStaff() {
       setAuthError(error.message);
       return;
     }
-    setAuthorized(authorized.map((u) =>
-      u.email === user.email ? { ...u, is_active: !u.is_active } : u
-    ));
+    setAuthorized(
+      authorized.map((u) => (u.email === user.email ? { ...u, is_active: !u.is_active } : u))
+    );
   };
 
   const handleRemoveAuthorized = async (user: AuthorizedUser) => {
     setAuthError('');
-    if (!confirm(`Remove ${user.email} from the access list? They will no longer be able to sign in or set up a password.`)) return;
-    const { error } = await supabase
-      .from('authorized_users')
-      .delete()
-      .eq('email', user.email);
+    if (
+      !confirm(
+        `Remove ${user.email} from the access list? They will no longer be able to sign in or set up a password.`
+      )
+    )
+      return;
+    const { error } = await supabase.from('authorized_users').delete().eq('email', user.email);
     if (error) {
       setAuthError(error.message);
       return;
@@ -484,7 +547,12 @@ export function ManageStaff() {
       alert('You cannot delete your own account.');
       return;
     }
-    if (!confirm(`Remove ${p.display_name}? This will permanently delete their account and all associated data.`)) return;
+    if (
+      !confirm(
+        `Remove ${p.display_name}? This will permanently delete their account and all associated data.`
+      )
+    )
+      return;
     const { error } = await supabase.from('profiles').delete().eq('id', p.id);
     if (error) {
       alert('Could not delete: ' + error.message);
@@ -516,7 +584,7 @@ export function ManageStaff() {
             setModalTab('single');
             setShowModal(true);
           }}
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 flex items-center gap-2 shadow-sm"
+          className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 flex items-center gap-2 shadow-sm cursor-pointer"
         >
           <Plus className="w-4 h-4" /> Authorize Staff
         </button>
@@ -529,7 +597,8 @@ export function ManageStaff() {
           <h2 className="text-lg font-semibold text-slate-900">Staff &amp; Teachers Access</h2>
         </div>
         <p className="text-sm text-slate-500 mb-4">
-          Only emails on this list can sign in or set a first-time password. Deactivate an email to block access without deleting it.
+          Only emails on this list can sign in or set a first-time password. Deactivate an email to
+          block access without deleting it.
         </p>
 
         {/* Add to allowlist */}
@@ -560,7 +629,7 @@ export function ManageStaff() {
           <button
             onClick={handleAddAuthorized}
             disabled={authSaving || !authEmail.trim()}
-            className="px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2 shrink-0"
+            className="px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2 shrink-0 cursor-pointer"
           >
             {authSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
             Add
@@ -576,10 +645,14 @@ export function ManageStaff() {
         {/* Allowlist rows */}
         <div className="space-y-2">
           {authorized.length === 0 ? (
-            <p className="text-sm text-slate-400 text-center py-4">No authorized emails yet. Add one above.</p>
+            <p className="text-sm text-slate-400 text-center py-4">
+              No authorized emails yet. Add one above.
+            </p>
           ) : (
             authorized.map((user) => {
-              const hasAccount = staff.some((s) => s.email.toLowerCase() === user.email.toLowerCase());
+              const hasAccount = staff.some(
+                (s) => s.email.toLowerCase() === user.email.toLowerCase()
+              );
               const roleBadgeClass =
                 user.role === 'super_admin'
                   ? 'bg-blue-50 text-blue-700'
@@ -599,19 +672,23 @@ export function ManageStaff() {
                   className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-lg border border-slate-100 bg-slate-50/50"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                      user.role === 'super_admin'
-                        ? 'bg-blue-100 text-blue-600'
-                        : user.role === 'sub_admin'
-                        ? 'bg-amber-100 text-amber-600'
-                        : 'bg-emerald-100 text-emerald-600'
-                    }`}>
+                    <div
+                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                        user.role === 'super_admin'
+                          ? 'bg-blue-100 text-blue-600'
+                          : user.role === 'sub_admin'
+                          ? 'bg-amber-100 text-amber-600'
+                          : 'bg-emerald-100 text-emerald-600'
+                      }`}
+                    >
                       <Mail className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-slate-800 truncate">
                         {user.name || user.email.split('@')[0]}
-                        <span className={`ml-2 text-xs px-2 py-0.5 rounded-full font-medium ${roleBadgeClass}`}>
+                        <span
+                          className={`ml-2 text-xs px-2 py-0.5 rounded-full font-medium ${roleBadgeClass}`}
+                        >
                           {roleLabel}
                         </span>
                         {hasAccount && (
@@ -624,19 +701,23 @@ export function ManageStaff() {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={() => handleToggleActive(user)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all flex items-center gap-1.5 ${
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all flex items-center gap-1.5 cursor-pointer ${
                         user.is_active
                           ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
                           : 'bg-slate-100 border-slate-200 text-slate-500 hover:bg-slate-200'
                       }`}
                       title={user.is_active ? 'Click to block access' : 'Click to restore access'}
                     >
-                      {user.is_active ? <UserCheck className="w-3.5 h-3.5" /> : <UserX className="w-3.5 h-3.5" />}
+                      {user.is_active ? (
+                        <UserCheck className="w-3.5 h-3.5" />
+                      ) : (
+                        <UserX className="w-3.5 h-3.5" />
+                      )}
                       {user.is_active ? 'Active' : 'Inactive'}
                     </button>
                     <button
                       onClick={() => handleRemoveAuthorized(user)}
-                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-all"
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-all cursor-pointer"
                       title="Remove from access list"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -654,19 +735,28 @@ export function ManageStaff() {
         {staff.map((p) => {
           const assignedCount = assignedCountsByStaff[p.id] || 0;
           return (
-            <div key={p.id} className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div
+              key={p.id}
+              className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
               <div className="flex items-center gap-3 min-w-0">
-                <div className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
-                  p.role === 'super_admin' ? 'bg-blue-100 text-blue-600'
-                  : p.role === 'sub_admin' ? 'bg-amber-100 text-amber-600'
-                  : 'bg-emerald-100 text-emerald-600'
-                }`}>
+                <div
+                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                    p.role === 'super_admin'
+                      ? 'bg-blue-100 text-blue-600'
+                      : p.role === 'sub_admin'
+                      ? 'bg-amber-100 text-amber-600'
+                      : 'bg-emerald-100 text-emerald-600'
+                  }`}
+                >
                   <UserIcon className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
                   <p className="font-semibold text-slate-900 truncate">
                     {p.display_name}
-                    {p.id === currentUser?.id && <span className="text-xs text-slate-400 font-normal ml-1.5">(You)</span>}
+                    {p.id === currentUser?.id && (
+                      <span className="text-xs text-slate-400 font-normal ml-1.5">(You)</span>
+                    )}
                   </p>
                   <p className="text-xs text-slate-400 truncate">{p.email}</p>
                 </div>
@@ -677,9 +767,11 @@ export function ManageStaff() {
                     value={p.role}
                     onChange={(e) => handleRoleChange(p, e.target.value as StaffRole)}
                     className={`appearance-none text-xs font-medium px-3 py-1.5 pr-8 rounded-full border cursor-pointer outline-none transition-all ${
-                      p.role === 'super_admin' ? 'bg-blue-50 border-blue-200 text-blue-700'
-                      : p.role === 'sub_admin' ? 'bg-amber-50 border-amber-200 text-amber-700'
-                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      p.role === 'super_admin'
+                        ? 'bg-blue-50 border-blue-200 text-blue-700'
+                        : p.role === 'sub_admin'
+                        ? 'bg-amber-50 border-amber-200 text-amber-700'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-700'
                     }`}
                   >
                     <option value="super_admin">Super Admin</option>
@@ -694,17 +786,22 @@ export function ManageStaff() {
                       <Users className="w-3 h-3" />
                       {assignedCount} {assignedCount === 1 ? 'group' : 'groups'}
                     </span>
-                    {Object.entries(p.permissions).filter(([, v]) => v).map(([key]) => (
-                      <span key={key} className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-500">
-                        {ALL_PERMISSIONS.find((perm) => perm.key === key)?.label ?? key}
-                      </span>
-                    ))}
+                    {Object.entries(p.permissions)
+                      .filter(([, v]) => v)
+                      .map(([key]) => (
+                        <span
+                          key={key}
+                          className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-500"
+                        >
+                          {ALL_PERMISSIONS.find((perm) => perm.key === key)?.label ?? key}
+                        </span>
+                      ))}
                   </div>
                 )}
                 <div className="flex gap-1">
                   <button
                     onClick={() => handleEdit(p)}
-                    className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all"
+                    className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all cursor-pointer"
                     title="Edit details & permissions"
                   >
                     <Edit2 className="w-4 h-4" />
@@ -712,7 +809,7 @@ export function ManageStaff() {
                   {p.id !== currentUser?.id && (
                     <button
                       onClick={() => handleDelete(p)}
-                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-all"
+                      className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-all cursor-pointer"
                       title="Delete account"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -727,15 +824,24 @@ export function ManageStaff() {
 
       {/* Add/Edit Staff Modal */}
       {showModal && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={resetModal}>
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
+          onClick={resetModal}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="p-6">
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
                   <Shield className="w-5 h-5 text-blue-600" />
                   {isEditing ? 'Edit Staff Member' : 'Authorize Staff Member'}
                 </h3>
-                <button onClick={resetModal} className="text-slate-400 hover:text-slate-600">
+                <button
+                  onClick={resetModal}
+                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
                   <X className="w-5 h-5" />
                 </button>
               </div>
@@ -749,7 +855,7 @@ export function ManageStaff() {
                       setSaveError('');
                       setImportSummary('');
                     }}
-                    className={`py-2 px-3 rounded-md text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                    className={`py-2 px-3 rounded-md text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                       modalTab === 'single'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -765,7 +871,7 @@ export function ManageStaff() {
                       setSaveError('');
                       setImportSummary('');
                     }}
-                    className={`py-2 px-3 rounded-md text-xs font-medium transition-all flex items-center justify-center gap-1.5 ${
+                    className={`py-2 px-3 rounded-md text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                       modalTab === 'import'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
@@ -785,14 +891,20 @@ export function ManageStaff() {
                       <button
                         type="button"
                         onClick={handleDownloadSampleCsv}
-                        className="text-blue-700 hover:underline font-medium inline-flex items-center gap-1 shrink-0"
+                        className="text-blue-700 hover:underline font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
                         Sample CSV
                       </button>
                     </div>
                     <p className="text-blue-800/90">
-                      Columns: <span className="font-mono">email</span>, <span className="font-mono">name</span>, <span className="font-mono">role</span> (<span className="font-mono">teacher</span>, <span className="font-mono">sub_admin</span>, <span className="font-mono">super_admin</span>). Role defaults to <span className="font-mono">teacher</span>.
+                      Columns: <span className="font-mono">email</span>,{' '}
+                      <span className="font-mono">name</span>,{' '}
+                      <span className="font-mono">role</span> (
+                      <span className="font-mono">teacher</span>,{' '}
+                      <span className="font-mono">sub_admin</span>,{' '}
+                      <span className="font-mono">super_admin</span>). Role defaults to{' '}
+                      <span className="font-mono">teacher</span>.
                     </p>
                   </div>
 
@@ -831,7 +943,10 @@ export function ManageStaff() {
                       </div>
                       <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-xs">
                         {importedRows.map((row) => (
-                          <div key={row.email} className="px-3 py-2 flex items-center justify-between gap-2">
+                          <div
+                            key={row.email}
+                            className="px-3 py-2 flex items-center justify-between gap-2"
+                          >
                             <div className="min-w-0">
                               <p className="font-medium text-slate-800 truncate">{row.name}</p>
                               <p className="text-slate-400 truncate">{row.email}</p>
@@ -861,7 +976,7 @@ export function ManageStaff() {
                     <button
                       type="button"
                       onClick={resetModal}
-                      className="flex-1 px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                      className="flex-1 px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -869,7 +984,7 @@ export function ManageStaff() {
                       type="button"
                       onClick={handleBulkImport}
                       disabled={saving || importedRows.length === 0}
-                      className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2"
+                      className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                       Import ({importedRows.length})
@@ -882,7 +997,9 @@ export function ManageStaff() {
                     {!isEditing && (
                       <>
                         <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-1">Email to authorize</label>
+                          <label className="block text-sm font-medium text-slate-700 mb-1">
+                            Email to authorize
+                          </label>
                           <input
                             type="email"
                             value={email}
@@ -892,12 +1009,15 @@ export function ManageStaff() {
                           />
                         </div>
                         <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2.5 text-sm text-blue-800">
-                          The staff member will create their own password from the First-Time Setup option on the login screen.
+                          The staff member will create their own password from the First-Time Setup
+                          option on the login screen.
                         </div>
                       </>
                     )}
                     <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Display Name</label>
+                      <label className="block text-sm font-medium text-slate-700 mb-1">
+                        Display Name
+                      </label>
                       <input
                         type="text"
                         value={displayName}
@@ -911,8 +1031,12 @@ export function ManageStaff() {
                       <div className="flex gap-2">
                         <button
                           type="button"
-                          onClick={() => { setRole('super_admin'); setPermissions({}); setSelectedGroupIds([]); }}
-                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all ${
+                          onClick={() => {
+                            setRole('super_admin');
+                            setPermissions({});
+                            setSelectedGroupIds([]);
+                          }}
+                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all cursor-pointer ${
                             role === 'super_admin'
                               ? 'bg-blue-50 border-blue-300 text-blue-700'
                               : 'border-slate-200 text-slate-500 hover:bg-slate-50'
@@ -922,8 +1046,10 @@ export function ManageStaff() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => { setRole('sub_admin'); }}
-                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all ${
+                          onClick={() => {
+                            setRole('sub_admin');
+                          }}
+                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all cursor-pointer ${
                             role === 'sub_admin'
                               ? 'bg-amber-50 border-amber-300 text-amber-700'
                               : 'border-slate-200 text-slate-500 hover:bg-slate-50'
@@ -933,8 +1059,12 @@ export function ManageStaff() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => { setRole('teacher'); setPermissions({}); setSelectedGroupIds([]); }}
-                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all ${
+                          onClick={() => {
+                            setRole('teacher');
+                            setPermissions({});
+                            setSelectedGroupIds([]);
+                          }}
+                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all cursor-pointer ${
                             role === 'teacher'
                               ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
                               : 'border-slate-200 text-slate-500 hover:bg-slate-50'
@@ -948,7 +1078,9 @@ export function ManageStaff() {
                     {role === 'sub_admin' && (
                       <>
                         <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-2">Permissions</label>
+                          <label className="block text-sm font-medium text-slate-700 mb-2">
+                            Permissions
+                          </label>
                           <div className="space-y-2">
                             {ALL_PERMISSIONS.map((perm) => (
                               <label
@@ -958,13 +1090,15 @@ export function ManageStaff() {
                                 <button
                                   type="button"
                                   onClick={() => handleTogglePermission(perm.key)}
-                                  className={`mt-0.5 w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all ${
+                                  className={`mt-0.5 w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all cursor-pointer ${
                                     permissions[perm.key]
                                       ? 'bg-blue-600 border-blue-600'
                                       : 'border-slate-300 bg-white'
                                   }`}
                                 >
-                                  {permissions[perm.key] && <Check className="w-3.5 h-3.5 text-white" />}
+                                  {permissions[perm.key] && (
+                                    <Check className="w-3.5 h-3.5 text-white" />
+                                  )}
                                 </button>
                                 <div className="min-w-0">
                                   <p className="text-sm font-medium text-slate-800">{perm.label}</p>
@@ -973,15 +1107,22 @@ export function ManageStaff() {
                               </label>
                             ))}
                           </div>
+
+                          {permissions.view_all_groups && (
+                            <div className="mt-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                              <strong>View All Groups</strong> is active — this user can view groups
+                              across all branches automatically.
+                            </div>
+                          )}
                         </div>
 
                         {isEditing && (
-                          <div>
-                            <div className="flex items-center justify-between mb-2">
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between">
                               <label className="block text-sm font-medium text-slate-700">
                                 Assigned Groups (Assistant Access)
                               </label>
-                              <span className="text-xs text-slate-400">
+                              <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full">
                                 {selectedGroupIds.length} selected
                               </span>
                             </div>
@@ -994,37 +1135,113 @@ export function ManageStaff() {
                             ) : groups.length === 0 ? (
                               <p className="text-xs text-slate-400 py-2">No groups available.</p>
                             ) : (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto pr-1">
-                                {groups.map((g) => {
-                                  const checked = selectedGroupIds.includes(g.id);
-                                  return (
+                              <>
+                                {/* Branch Filter Pills */}
+                                {branches.length > 0 && (
+                                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                                     <button
-                                      key={g.id}
                                       type="button"
-                                      onClick={() => handleToggleAssignedGroup(g.id)}
-                                      className={`flex items-center justify-between px-3 py-2 rounded-lg border text-left text-xs transition-all ${
-                                        checked
-                                          ? 'bg-blue-50 border-blue-300 text-blue-900 font-semibold'
-                                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                      onClick={() => setGroupBranchFilter('all')}
+                                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
+                                        groupBranchFilter === 'all'
+                                          ? 'bg-slate-900 text-white'
+                                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                                       }`}
                                     >
-                                      <span className="truncate">
-                                        {g.name}
-                                        {g.level ? ` — ${g.level}` : ''}
-                                      </span>
-                                      <span
-                                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                                          checked
-                                            ? 'bg-blue-600 border-blue-600 text-white'
-                                            : 'border-slate-300 bg-white'
+                                      All Branches
+                                    </button>
+                                    {branches.map((b) => (
+                                      <button
+                                        key={b.id}
+                                        type="button"
+                                        onClick={() => setGroupBranchFilter(b.id)}
+                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
+                                          groupBranchFilter === b.id
+                                            ? 'bg-blue-600 text-white'
+                                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                                         }`}
                                       >
-                                        {checked && <Check className="w-3 h-3" />}
-                                      </span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
+                                        <MapPin className="w-3 h-3" />
+                                        {b.name}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {/* Search + Bulk Select/Clear */}
+                                <div className="flex items-center gap-2">
+                                  <div className="relative flex-1">
+                                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                                    <input
+                                      type="text"
+                                      value={groupSearchQuery}
+                                      onChange={(e) => setGroupSearchQuery(e.target.value)}
+                                      placeholder="Search group or branch..."
+                                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800 focus:border-blue-500 outline-none"
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={handleSelectFilteredGroups}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                                  >
+                                    Select All
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleClearFilteredGroups}
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 shrink-0 cursor-pointer"
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+                                  {filteredGroupsForEdit.length === 0 ? (
+                                    <p className="col-span-full text-xs text-slate-400 text-center py-4">
+                                      No matching groups.
+                                    </p>
+                                  ) : (
+                                    filteredGroupsForEdit.map((g) => {
+                                      const checked = selectedGroupIds.includes(g.id);
+                                      const bName = g.branch_id
+                                        ? branchNameMap.get(g.branch_id)
+                                        : null;
+                                      return (
+                                        <button
+                                          key={g.id}
+                                          type="button"
+                                          onClick={() => handleToggleAssignedGroup(g.id)}
+                                          className={`flex items-center justify-between px-3 py-2 rounded-lg border text-left text-xs transition-all cursor-pointer ${
+                                            checked
+                                              ? 'bg-blue-50 border-blue-300 text-blue-900 font-semibold'
+                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                                          }`}
+                                        >
+                                          <div className="min-w-0 pr-1">
+                                            <p className="truncate">
+                                              {g.name}
+                                              {g.level ? ` — ${g.level}` : ''}
+                                            </p>
+                                            <p className="text-[10px] text-slate-500 truncate">
+                                              {bName || 'No Branch'}
+                                            </p>
+                                          </div>
+                                          <span
+                                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                              checked
+                                                ? 'bg-blue-600 border-blue-600 text-white'
+                                                : 'border-slate-300 bg-white'
+                                            }`}
+                                          >
+                                            {checked && <Check className="w-3 h-3" />}
+                                          </span>
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                              </>
                             )}
                           </div>
                         )}
@@ -1041,14 +1258,14 @@ export function ManageStaff() {
                   <div className="flex gap-3 mt-6">
                     <button
                       onClick={resetModal}
-                      className="flex-1 px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                      className="flex-1 px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       onClick={isEditing ? handleSaveEdit : handleCreate}
                       disabled={saving || (!isEditing && !email.trim())}
-                      className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2"
+                      className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
                     >
                       {saving && <Loader2 className="w-4 h-4 animate-spin" />}
                       {isEditing ? 'Save Changes' : 'Add to Access List'}
