@@ -31,6 +31,7 @@ interface BranchItem {
 interface SubjectItem {
   id: string;
   name: string;
+  branch_id?: string | null;
   created_at?: string;
 }
 
@@ -264,14 +265,14 @@ export function Dashboard() {
   const handleAddSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newSubjectName.trim();
-    if (!cleanName) return;
+    if (!cleanName || !selectedBranchId) return;
 
     setSavingSubject(true);
     setSubjectFeedback(null);
 
     const { data, error } = await supabase
       .from('subjects')
-      .insert({ name: cleanName })
+      .insert({ name: cleanName, branch_id: selectedBranchId })
       .select()
       .single();
 
@@ -281,7 +282,7 @@ export function Dashboard() {
       setSubjectFeedback({
         type: 'error',
         text: error.message.includes('duplicate')
-          ? 'This subject already exists.'
+          ? 'This subject already exists in this branch.'
           : error.message,
       });
       return;
@@ -292,7 +293,10 @@ export function Dashboard() {
         [...prev, data as SubjectItem].sort((a, b) => a.name.localeCompare(b.name))
       );
       setNewSubjectName('');
-      setSubjectFeedback({ type: 'success', text: `Added "${(data as SubjectItem).name}".` });
+      setSubjectFeedback({
+        type: 'success',
+        text: `Added "${(data as SubjectItem).name}" to ${selectedBranch?.name || 'branch'}.`,
+      });
     }
   };
 
@@ -329,9 +333,14 @@ export function Dashboard() {
     [branches, selectedBranchId]
   );
 
+  const branchSubjects = useMemo(() => {
+    if (!selectedBranchId) return [];
+    return subjects.filter((s) => s.branch_id === selectedBranchId);
+  }, [subjects, selectedBranchId]);
+
   const selectedSubject = useMemo(
-    () => subjects.find((s) => s.id === selectedSubjectId) || null,
-    [subjects, selectedSubjectId]
+    () => branchSubjects.find((s) => s.id === selectedSubjectId) || null,
+    [branchSubjects, selectedSubjectId]
   );
 
   const branchGroups = useMemo(() => {
@@ -467,6 +476,7 @@ export function Dashboard() {
     setSelectedSubjectId(null);
     setSelectedTeacherId('');
     setSelectedGroupId('');
+    setSubjectFeedback(null);
     setStep('teachers');
   };
 
@@ -475,6 +485,7 @@ export function Dashboard() {
     setSelectedSubjectId(null);
     setSelectedTeacherId('');
     setSelectedGroupId('');
+    setSubjectFeedback(null);
     setStep('teachers');
   };
 
@@ -533,9 +544,7 @@ export function Dashboard() {
             const bTeachersCount = new Set(
               bGroups.map((g) => g.teacher_id).filter(Boolean)
             ).size;
-            const bSubjectsCount = new Set(
-              bGroups.map((g) => g.subject_id).filter(Boolean)
-            ).size;
+            const bSubjectsCount = subjects.filter((s) => s.branch_id === branch.id).length;
 
             return (
               <div
@@ -634,17 +643,17 @@ export function Dashboard() {
           </div>
         )}
 
-        {subjects.length === 0 ? (
+        {branchSubjects.length === 0 ? (
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-12 text-center">
             <Layers className="w-12 h-12 mx-auto mb-3 text-slate-300" />
-            <p className="font-semibold text-slate-700">No subjects yet</p>
+            <p className="font-semibold text-slate-700">No subjects yet in {selectedBranch.name}</p>
             <p className="text-sm text-slate-400 mt-1">
               Add a subject above to get started.
             </p>
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {subjects.map((subj) => {
+            {branchSubjects.map((subj) => {
               const sGroups = branchGroups.filter((g) => g.subject_id === subj.id);
               const sGroupIds = new Set(sGroups.map((g) => g.id));
               const sStudentsCount = students.filter(
@@ -900,30 +909,31 @@ export function Dashboard() {
 
             <h2 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
               <FolderKanban className="w-5 h-5 text-emerald-600" />
-              {selectedTeacher?.display_name} — {selectedSubject.name} Groups
+              {selectedTeacher?.display_name || 'Teacher'} Groups
             </h2>
 
             {teacherGroups.length === 0 ? (
               <p className="text-sm text-slate-400 py-8 text-center">
-                No groups assigned to this teacher in {selectedSubject.name}.
+                No groups found for this teacher in {selectedSubject.name} ({selectedBranch.name}).
               </p>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {teacherGroups.map((grp) => {
-                  const stCount = subjectStudents.filter((s) => s.group_id === grp.id).length;
+                {teacherGroups.map((group) => {
+                  const gStudentsCount = subjectStudents.filter(
+                    (s) => s.group_id === group.id
+                  ).length;
                   return (
                     <button
-                      key={grp.id}
+                      key={group.id}
                       type="button"
-                      onClick={() => handleSelectGroup(grp.id)}
+                      onClick={() => handleSelectGroup(group.id)}
                       className="w-full text-left p-3.5 rounded-xl border border-slate-200 hover:border-emerald-300 hover:bg-emerald-50/40 transition-all flex items-center justify-between gap-3 cursor-pointer"
                     >
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
-                          {grp.name}
-                        </p>
+                        <p className="text-sm font-semibold text-slate-900 truncate">{group.name}</p>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          {stCount} students{grp.level ? ` · ${grp.level}` : ''}
+                          {group.level ? `${group.level} · ` : ''}
+                          {gStudentsCount} {gStudentsCount === 1 ? 'student' : 'students'}
                         </p>
                       </div>
                       <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -935,7 +945,7 @@ export function Dashboard() {
           </div>
         )}
 
-        {/* Step 3: Selected group analysis */}
+        {/* Step 3: Selected group details */}
         {step === 'group_detail' && selectedGroup && selectedGroupDetails && (
           <div className="space-y-5">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
@@ -948,141 +958,107 @@ export function Dashboard() {
                 <span>Back to {selectedTeacher?.display_name || 'Teacher'} Groups</span>
               </button>
 
-              <span
-                className={`text-xs font-bold px-3 py-1 rounded-full ${
-                  selectedGroup.intelligence === 'strong'
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : selectedGroup.intelligence === 'weak'
-                    ? 'bg-red-100 text-red-700'
-                    : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {selectedGroup.intelligence === 'strong'
-                  ? 'Strong Group'
-                  : selectedGroup.intelligence === 'weak'
-                  ? 'Weak Group'
-                  : 'Unclassified'}
+              <span className="text-xs font-medium text-slate-500">
+                {selectedBranch.name} · {selectedSubject.name}
               </span>
             </div>
 
-            <div>
-              <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                <BookOpen className="w-5 h-5 text-blue-600" />
-                {selectedGroup.name}
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                Branch: <strong>{selectedBranch.name}</strong> · Subject:{' '}
-                <strong>{selectedSubject.name}</strong> · Teacher:{' '}
-                <strong>{selectedTeacher?.display_name || '—'}</strong> ·{' '}
-                {selectedGroupDetails.studentCount} students ·{' '}
-                {selectedGroupDetails.sessionsCount} sessions
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-slate-600 uppercase tracking-wide flex items-center gap-1.5">
-                <TrendingUp className="w-4 h-4 text-blue-600" />
-                Courses Pace Analysis (1 Session / Week)
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {renderCourseCard(selectedGroupDetails.c1)}
-                {renderCourseCard(selectedGroupDetails.c2)}
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-slate-100">
-              <h3 className="text-xs font-bold text-slate-600 uppercase tracking-wide mb-3 flex items-center gap-1.5">
-                <Brain className="w-4 h-4 text-purple-600" />
-                Group Evaluation Summary ({selectedGroupDetails.evalCount} records)
-              </h3>
-
-              {selectedGroupDetails.evalCount === 0 ? (
-                <p className="text-xs text-slate-400 py-3 text-center">
-                  No student evaluation records logged for this group yet.
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">{selectedGroup.name}</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Teacher: {selectedTeacher?.display_name || '—'}
+                  {selectedGroup.level ? ` · Level: ${selectedGroup.level}` : ''}
                 </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <MetricBar
-                    label="Avg Quiz Score"
-                    value={selectedGroupDetails.avgQuizPct}
-                    max={100}
-                    suffix="%"
-                    color="bg-blue-600"
-                  />
-                  <MetricStat
-                    label="Behavior"
-                    good={selectedGroupDetails.committed}
-                    bad={selectedGroupDetails.disruptive}
-                    goodLabel="Committed"
-                    badLabel="Disruptive"
-                    goodIcon={CheckCircle2}
-                    badIcon={XCircle}
-                  />
-                  <MetricStat
-                    label="Homework"
-                    good={selectedGroupDetails.goodHomework}
-                    bad={selectedGroupDetails.notDoneHomework}
-                    goodLabel="Done Well"
-                    badLabel="Not Done"
-                    goodIcon={CheckCircle2}
-                    badIcon={XCircle}
-                  />
-                </div>
-              )}
+              </div>
+              <span className="text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 px-3 py-1 rounded-full">
+                {selectedGroupDetails.studentCount} Students
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {renderCourseCard(selectedGroupDetails.c1)}
+              {renderCourseCard(selectedGroupDetails.c2)}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+              <div className="rounded-lg border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">Avg Quiz Score</p>
+                <p className="text-lg font-bold text-slate-900 mt-1">
+                  {selectedGroupDetails.avgQuizPct !== null
+                    ? `${selectedGroupDetails.avgQuizPct}%`
+                    : '—'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">Committed</p>
+                <p className="text-lg font-bold text-emerald-700 mt-1 flex items-center gap-1">
+                  <CheckCircle2 className="w-4 h-4" />
+                  {selectedGroupDetails.committed}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">Disruptive</p>
+                <p className="text-lg font-bold text-red-600 mt-1 flex items-center gap-1">
+                  <XCircle className="w-4 h-4" />
+                  {selectedGroupDetails.disruptive}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 p-3">
+                <p className="text-xs text-slate-500">Homework (Done / Not)</p>
+                <p className="text-sm font-bold text-slate-800 mt-1.5">
+                  {selectedGroupDetails.goodHomework} / {selectedGroupDetails.notDoneHomework}
+                </p>
+              </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Upcoming Exam Alarms for Selected Branch & Subject */}
-      {upcomingExams.length > 0 && (
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5">
-          <h2 className="text-base font-semibold text-slate-900 mb-3 flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 text-amber-500" />
-            Early Exam Alarms — {selectedBranch.name} · {selectedSubject.name} (Next 14 Days)
-          </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+      {/* Upcoming Exams scoped to branch + subject */}
+      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5">
+        <h2 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
+          <Calendar className="w-5 h-5 text-indigo-600" />
+          Upcoming Exams ({selectedBranch.name} · {selectedSubject.name})
+        </h2>
+
+        {upcomingExams.length === 0 ? (
+          <p className="text-sm text-slate-400 py-4 text-center">
+            No upcoming exams in the next 14 days for {selectedSubject.name} ({selectedBranch.name}).
+          </p>
+        ) : (
+          <div className="divide-y divide-slate-100">
             {upcomingExams.map((exam) => (
               <div
                 key={exam.id}
-                className={`rounded-lg p-3.5 border ${
-                  exam.daysUntil <= 3
-                    ? 'border-red-200 bg-red-50'
-                    : exam.daysUntil <= 7
-                    ? 'border-amber-200 bg-amber-50'
-                    : 'border-blue-200 bg-blue-50'
-                }`}
+                className="py-2.5 flex items-center justify-between gap-3 text-sm"
               >
-                <div className="flex items-start justify-between gap-2 mb-1.5">
-                  <div>
-                    <p className="font-semibold text-slate-900 text-sm">{exam.title}</p>
-                    <p className="text-xs text-slate-500">{exam.group?.name ?? 'Unknown group'}</p>
-                  </div>
-                  <span
-                    className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                      exam.daysUntil <= 3
-                        ? 'bg-red-600 text-white'
-                        : exam.daysUntil <= 7
-                        ? 'bg-amber-500 text-white'
-                        : 'bg-blue-500 text-white'
-                    }`}
-                  >
-                    {exam.daysUntil === 0 ? 'Today' : `${exam.daysUntil}d`}
-                  </span>
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-900 truncate">{exam.title}</p>
+                  <p className="text-xs text-slate-500">
+                    {exam.group?.name || 'Group'} · {exam.exam_date}
+                  </p>
                 </div>
-                <div className="flex items-center gap-1.5 text-xs text-slate-500">
-                  <Calendar className="w-3.5 h-3.5" />
-                  {new Date(exam.exam_date).toLocaleDateString('en-US', {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })}
-                </div>
+                <span
+                  className={`text-xs font-bold px-2.5 py-1 rounded-full shrink-0 ${
+                    exam.daysUntil <= 3
+                      ? 'bg-red-100 text-red-700'
+                      : exam.daysUntil <= 7
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-blue-100 text-blue-700'
+                  }`}
+                >
+                  {exam.daysUntil === 0
+                    ? 'Today'
+                    : exam.daysUntil === 1
+                    ? 'Tomorrow'
+                    : `In ${exam.daysUntil} days`}
+                </span>
               </div>
             ))}
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -1093,90 +1069,28 @@ function StatCard({
   value,
   color,
 }: {
-  icon: typeof Users;
+  icon: typeof TrendingUp;
   label: string;
-  value: number;
+  value: number | string;
   color: 'blue' | 'emerald' | 'amber' | 'red';
 }) {
-  const colors = {
+  const colorMap = {
     blue: 'bg-blue-50 text-blue-600',
     emerald: 'bg-emerald-50 text-emerald-600',
     amber: 'bg-amber-50 text-amber-600',
     red: 'bg-red-50 text-red-600',
   };
+
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-3.5 sm:p-4 flex items-center gap-3">
+    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex items-center gap-3.5">
       <div
-        className={`w-10 h-10 sm:w-11 sm:h-11 rounded-lg flex items-center justify-center shrink-0 ${colors[color]}`}
+        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${colorMap[color]}`}
       >
-        <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
+        <Icon className="w-5 h-5" />
       </div>
       <div className="min-w-0">
-        <p className="text-xl sm:text-2xl font-bold text-slate-900 leading-tight">{value}</p>
         <p className="text-xs text-slate-500 truncate">{label}</p>
-      </div>
-    </div>
-  );
-}
-
-function MetricBar({
-  label,
-  value,
-  max,
-  suffix,
-  color,
-}: {
-  label: string;
-  value: number | null;
-  max: number;
-  suffix?: string;
-  color: string;
-}) {
-  const pct = value !== null ? Math.min((value / max) * 100, 100) : 0;
-  return (
-    <div>
-      <p className="text-xs text-slate-500 mb-1">{label}</p>
-      <div className="flex items-center gap-2">
-        <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
-          <div className={`h-full rounded-full ${color}`} style={{ width: `${pct}%` }} />
-        </div>
-        <span className="text-xs font-medium text-slate-700 shrink-0">
-          {value !== null ? `${value}${suffix ?? ''}` : '—'}
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function MetricStat({
-  label,
-  good,
-  bad,
-  goodLabel,
-  badLabel,
-  goodIcon: GoodIcon,
-  badIcon: BadIcon,
-}: {
-  label: string;
-  good: number;
-  bad: number;
-  goodLabel: string;
-  badLabel: string;
-  goodIcon: typeof CheckCircle2;
-  badIcon: typeof XCircle;
-}) {
-  return (
-    <div>
-      <p className="text-xs text-slate-500 mb-1">{label}</p>
-      <div className="flex items-center gap-2 text-xs">
-        <span className="flex items-center gap-1 text-emerald-600">
-          <GoodIcon className="w-3.5 h-3.5" /> {good} {goodLabel}
-        </span>
-      </div>
-      <div className="flex items-center gap-2 text-xs mt-0.5">
-        <span className="flex items-center gap-1 text-red-500">
-          <BadIcon className="w-3.5 h-3.5" /> {bad} {badLabel}
-        </span>
+        <p className="text-xl font-bold text-slate-900 mt-0.5">{value}</p>
       </div>
     </div>
   );
