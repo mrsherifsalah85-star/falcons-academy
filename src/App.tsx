@@ -50,7 +50,7 @@ function App() {
 
   const canAccess = (view: string): boolean => {
     if (isSuperAdmin) return true;
-    if (isTeacher) return view === 'workspace';
+    if (isTeacher) return view === 'workspace' || view === 'progress';
     const permMap: Record<string, string> = {
       dashboard: 'view_dashboard',
       workspace: 'view_teacher_workspace',
