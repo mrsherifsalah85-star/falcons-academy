@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import type { Group, SessionReport, Evaluation, Exam, Profile, Student } from '@/types';
 import {
@@ -6,7 +7,6 @@ import {
   Users,
   Clock,
   AlertTriangle,
-  Brain,
   Loader2,
   Calendar,
   CheckCircle2,
@@ -20,6 +20,9 @@ import {
   Trash2,
   Layers,
   MapPin,
+  BarChart3,
+  Award,
+  Sparkles,
 } from 'lucide-react';
 
 interface BranchItem {
@@ -37,6 +40,7 @@ interface SubjectItem {
 
 type PaceStatus = 'on_time' | 'delayed' | 'faster' | 'not_started';
 type SubjectDashboardStep = 'teachers' | 'groups' | 'group_detail';
+type EvalTab = 'branches' | 'teachers' | 'groups';
 
 interface GroupWithRelations extends Group {
   teacher_id?: string | null;
@@ -62,6 +66,32 @@ interface ExtendedSessionReport extends SessionReport {
   course1_active?: boolean | null;
   course2_active?: boolean | null;
   group?: GroupWithRelations;
+}
+
+interface EvaluationWithMax extends Evaluation {
+  quiz_max_score?: number;
+  session_report?: {
+    id?: string;
+    group_id?: string | null;
+    teacher_id?: string | null;
+    pace?: string | null;
+    quiz_max_score?: number | null;
+  } | null;
+}
+
+interface PerformanceSummary {
+  avgQuizPct: number | null;
+  committedPct: number | null;
+  homeworkDonePct: number | null;
+  onTimePacePct: number | null;
+  sessionsCount: number;
+  evalsCount: number;
+}
+
+function toSafeNumber(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
 function resolveCourseLabel(
@@ -158,7 +188,68 @@ function evaluateCoursePace(params: {
   };
 }
 
+function computePerformanceSummary(params: {
+  groupIds: Set<string>;
+  sessions: ExtendedSessionReport[];
+  evaluations: EvaluationWithMax[];
+}): PerformanceSummary {
+  const { groupIds, sessions, evaluations } = params;
+
+  const scopedSessions = sessions.filter((s) => s.group_id && groupIds.has(s.group_id));
+  const sessionIds = new Set(scopedSessions.map((s) => s.id));
+  const scopedEvals = evaluations.filter(
+    (e) =>
+      sessionIds.has(e.session_report_id) ||
+      (e.session_report?.group_id && groupIds.has(e.session_report.group_id))
+  );
+
+  const quizPcts = scopedEvals
+    .map((e) => {
+      const score = toSafeNumber(e.quiz_score);
+      if (score === null) return null;
+      const maxRaw = e.session_report?.quiz_max_score ?? e.quiz_max_score ?? 100;
+      const max = maxRaw && maxRaw > 0 ? maxRaw : 100;
+      return Math.max(0, Math.min(100, Math.round((score / max) * 100)));
+    })
+    .filter((v): v is number => v !== null);
+
+  const behaviorValid = scopedEvals.filter(
+    (e) => e.behavior === 'Committed' || e.behavior === 'Disruptive'
+  );
+  const committedCount = behaviorValid.filter((e) => e.behavior === 'Committed').length;
+
+  const homeworkValid = scopedEvals.filter(
+    (e) => e.homework === 'Done Well' || e.homework === 'Careless' || e.homework === 'Not Done'
+  );
+  const homeworkDoneCount = homeworkValid.filter((e) => e.homework === 'Done Well').length;
+
+  const paceValid = scopedSessions.filter((s) => Boolean(s.pace));
+  const onTimeCount = paceValid.filter((s) => s.pace === 'on_time' || s.pace === 'faster').length;
+
+  return {
+    avgQuizPct:
+      quizPcts.length > 0
+        ? Math.round(quizPcts.reduce((a, b) => a + b, 0) / quizPcts.length)
+        : null,
+    committedPct:
+      behaviorValid.length > 0
+        ? Math.round((committedCount / behaviorValid.length) * 100)
+        : null,
+    homeworkDonePct:
+      homeworkValid.length > 0
+        ? Math.round((homeworkDoneCount / homeworkValid.length) * 100)
+        : null,
+    onTimePacePct:
+      paceValid.length > 0 ? Math.round((onTimeCount / paceValid.length) * 100) : null,
+    sessionsCount: scopedSessions.length,
+    evalsCount: scopedEvals.length,
+  };
+}
+
 export function Dashboard() {
+  const { profile } = useAuth();
+  const isAdmin = profile?.role === 'super_admin' || profile?.role === 'sub_admin';
+
   const [loading, setLoading] = useState(true);
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
@@ -179,9 +270,7 @@ export function Dashboard() {
   const [recentReports, setRecentReports] = useState<ExtendedSessionReport[]>([]);
   const [allGroupSessions, setAllGroupSessions] = useState<ExtendedSessionReport[]>([]);
   const [exams, setExams] = useState<(Exam & { group?: GroupWithRelations })[]>([]);
-  const [allEvaluations, setAllEvaluations] = useState<
-    (Evaluation & { quiz_max_score?: number })[]
-  >([]);
+  const [allEvaluations, setAllEvaluations] = useState<EvaluationWithMax[]>([]);
 
   const [step, setStep] = useState<SubjectDashboardStep>('teachers');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>('');
@@ -246,13 +335,18 @@ export function Dashboard() {
     setAllGroupSessions((allSessionsRes.data as ExtendedSessionReport[]) || []);
     setExams((examsRes.data as (Exam & { group: GroupWithRelations })[]) || []);
 
-    if (reportsRes.data && reportsRes.data.length > 0) {
-      const reportIds = reportsRes.data.map((r) => r.id);
+    const sessionPool =
+      (allSessionsRes.data && allSessionsRes.data.length > 0
+        ? allSessionsRes.data
+        : reportsRes.data) || [];
+
+    if (sessionPool.length > 0) {
+      const sessionIds = sessionPool.map((r) => r.id).slice(0, 400);
       const { data: evalData } = await supabase
         .from('student_evaluations')
-        .select('*, session_report:sessions(quiz_max_score)')
-        .in('session_report_id', reportIds);
-      setAllEvaluations((evalData as (Evaluation & { quiz_max_score?: number })[]) || []);
+        .select('*, session_report:sessions(id, group_id, teacher_id, pace, quiz_max_score)')
+        .in('session_report_id', sessionIds);
+      setAllEvaluations((evalData as EvaluationWithMax[]) || []);
     }
 
     setLoading(false);
@@ -423,19 +517,22 @@ export function Dashboard() {
       daysPerSession: 7,
     });
 
-    const groupReportIds = recentReports
-      .filter((r) => r.group_id === selectedGroup.id)
-      .map((r) => r.id);
-    const groupEvals = allEvaluations.filter((e) =>
-      groupReportIds.includes(e.session_report_id)
+    const groupSessionIds = new Set(groupSessions.map((s) => s.id));
+    const groupEvals = allEvaluations.filter(
+      (e) =>
+        groupSessionIds.has(e.session_report_id) ||
+        recentReports.some((r) => r.group_id === selectedGroup.id && r.id === e.session_report_id)
     );
 
     const quizPcts = groupEvals
-      .filter((e) => e.quiz_score !== null)
+      .filter((e) => e.quiz_score !== null && e.quiz_score !== undefined)
       .map((e) => {
-        const max = (e as Evaluation & { quiz_max_score?: number }).quiz_max_score ?? 100;
-        return Math.round(((e.quiz_score as number) / max) * 100);
-      });
+        const val = toSafeNumber(e.quiz_score);
+        if (val === null) return null;
+        const max = e.session_report?.quiz_max_score ?? e.quiz_max_score ?? 100;
+        return Math.round((val / Math.max(1, max)) * 100);
+      })
+      .filter((v): v is number => v !== null);
 
     const avgQuizPct =
       quizPcts.length > 0
@@ -524,14 +621,28 @@ export function Dashboard() {
 
   // LEVEL 1: Branches Board (Sidi Bishr, Suyuf, Online)
   if (!selectedBranch) {
+    const overallSummary = computePerformanceSummary({
+      groupIds: new Set(groups.map((g) => g.id)),
+      sessions: allGroupSessions,
+      evaluations: allEvaluations,
+    });
+
     return (
-      <div className="p-4 lg:p-6 max-w-5xl mx-auto space-y-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">Branches Dashboard</h1>
-          <p className="text-slate-500 text-sm mt-1">
-            Select a branch (Sidi Bishr, Suyuf, or Online) to browse its subjects, teachers, and
-            groups
-          </p>
+      <div className="p-4 lg:p-6 max-w-6xl mx-auto space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-900">Branches Dashboard</h1>
+            <p className="text-slate-500 text-sm mt-1">
+              Select a branch to browse subjects, teachers, and groups — with live branch &amp;
+              teacher evaluations
+            </p>
+          </div>
+          {isAdmin && overallSummary.avgQuizPct !== null && (
+            <div className="inline-flex items-center gap-2 bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 text-emerald-800 px-3.5 py-2 rounded-xl text-xs font-bold shadow-2xs">
+              <Sparkles className="w-4 h-4 text-emerald-600" />
+              Academy Quiz Avg: {overallSummary.avgQuizPct}%
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -545,15 +656,20 @@ export function Dashboard() {
               bGroups.map((g) => g.teacher_id).filter(Boolean)
             ).size;
             const bSubjectsCount = subjects.filter((s) => s.branch_id === branch.id).length;
+            const bPerf = computePerformanceSummary({
+              groupIds: bGroupIds,
+              sessions: allGroupSessions,
+              evaluations: allEvaluations,
+            });
 
             return (
               <div
                 key={branch.id}
                 onClick={() => handleOpenBranch(branch.id)}
-                className="bg-white rounded-xl shadow-sm border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all p-5 flex flex-col justify-between gap-4 cursor-pointer group"
+                className="bg-white rounded-2xl shadow-xs border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all p-5 flex flex-col justify-between gap-4 cursor-pointer group"
               >
                 <div className="flex items-start gap-3">
-                  <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                  <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-xs">
                     <MapPin className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
@@ -568,6 +684,23 @@ export function Dashboard() {
                   </div>
                 </div>
 
+                {isAdmin && (
+                  <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
+                    <div className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-500">Quiz</span>
+                      <span className="font-bold text-slate-800">
+                        {bPerf.avgQuizPct !== null ? `${bPerf.avgQuizPct}%` : '—'}
+                      </span>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-500">Committed</span>
+                      <span className="font-bold text-emerald-700">
+                        {bPerf.committedPct !== null ? `${bPerf.committedPct}%` : '—'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
                   <span className="font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full">
                     {bStudentsCount} {bStudentsCount === 1 ? 'Student' : 'Students'}
@@ -580,6 +713,28 @@ export function Dashboard() {
             );
           })}
         </div>
+
+        {isAdmin && (
+          <AdminEvaluationsPanel
+            branches={branches}
+            teachers={teachers}
+            groups={groups}
+            sessions={allGroupSessions}
+            evaluations={allEvaluations}
+            onSelectBranch={(bId) => handleOpenBranch(bId)}
+            onSelectTeacher={(tId) => {
+              const foundGroup = groups.find((g) => g.teacher_id === tId);
+              if (foundGroup?.branch_id && foundGroup?.subject_id) {
+                setSelectedBranchId(foundGroup.branch_id);
+                setSelectedSubjectId(foundGroup.subject_id);
+                setSelectedTeacherId(tId);
+                setStep('groups');
+              } else if (foundGroup?.branch_id) {
+                handleOpenBranch(foundGroup.branch_id);
+              }
+            }}
+          />
+        )}
       </div>
     );
   }
@@ -587,7 +742,7 @@ export function Dashboard() {
   // LEVEL 2: Subjects inside Selected Branch
   if (!selectedSubject) {
     return (
-      <div className="p-4 lg:p-6 max-w-5xl mx-auto space-y-6">
+      <div className="p-4 lg:p-6 max-w-6xl mx-auto space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <button
@@ -619,7 +774,7 @@ export function Dashboard() {
             <button
               type="submit"
               disabled={savingSubject || !newSubjectName.trim()}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5 shadow-sm shrink-0 cursor-pointer"
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
             >
               {savingSubject ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -644,7 +799,7 @@ export function Dashboard() {
         )}
 
         {branchSubjects.length === 0 ? (
-          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-12 text-center">
+          <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-12 text-center">
             <Layers className="w-12 h-12 mx-auto mb-3 text-slate-300" />
             <p className="font-semibold text-slate-700">No subjects yet in {selectedBranch.name}</p>
             <p className="text-sm text-slate-400 mt-1">
@@ -667,7 +822,7 @@ export function Dashboard() {
                 <div
                   key={subj.id}
                   onClick={() => handleOpenSubject(subj.id)}
-                  className="bg-white rounded-xl shadow-sm border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all p-5 flex flex-col justify-between gap-4 cursor-pointer group"
+                  className="bg-white rounded-2xl shadow-xs border border-slate-200 hover:border-blue-400 hover:shadow-md transition-all p-5 flex flex-col justify-between gap-4 cursor-pointer group"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-3 min-w-0">
@@ -710,6 +865,25 @@ export function Dashboard() {
               );
             })}
           </div>
+        )}
+
+        {isAdmin && (
+          <AdminEvaluationsPanel
+            branches={branches}
+            teachers={teachers}
+            groups={branchGroups}
+            sessions={allGroupSessions}
+            evaluations={allEvaluations}
+            activeBranchId={selectedBranch.id}
+            onSelectTeacher={(tId) => {
+              const tGrp = branchGroups.find((g) => g.teacher_id === tId);
+              if (tGrp?.subject_id) {
+                setSelectedSubjectId(tGrp.subject_id);
+                setSelectedTeacherId(tId);
+                setStep('groups');
+              }
+            }}
+          />
         )}
       </div>
     );
@@ -796,8 +970,8 @@ export function Dashboard() {
   };
 
   return (
-    <div className="p-4 lg:p-6 max-w-5xl mx-auto">
-      <div className="mb-6">
+    <div className="p-4 lg:p-6 max-w-6xl mx-auto space-y-6">
+      <div>
         <div className="flex flex-wrap items-center gap-3 mb-2">
           <button
             type="button"
@@ -826,7 +1000,7 @@ export function Dashboard() {
       </div>
 
       {/* Top stats scoped to branch + subject */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <StatCard icon={Users} label="Total Groups" value={subjectGroups.length} color="blue" />
         <StatCard
           icon={Users}
@@ -844,8 +1018,7 @@ export function Dashboard() {
       </div>
 
       {/* Step-by-step Drilldown Container */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5 mb-6">
-        {/* Step 1: Teachers list */}
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-5">
         {step === 'teachers' && (
           <div>
             <h2 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
@@ -861,7 +1034,12 @@ export function Dashboard() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {subjectTeachers.map((teacher) => {
-                  const count = subjectGroups.filter((g) => g.teacher_id === teacher.id).length;
+                  const tGrps = subjectGroups.filter((g) => g.teacher_id === teacher.id);
+                  const tPerf = computePerformanceSummary({
+                    groupIds: new Set(tGrps.map((g) => g.id)),
+                    sessions: allGroupSessions,
+                    evaluations: allEvaluations,
+                  });
                   return (
                     <button
                       key={teacher.id}
@@ -874,7 +1052,10 @@ export function Dashboard() {
                           {teacher.display_name}
                         </p>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          {count} {count === 1 ? 'group' : 'groups'}
+                          {tGrps.length} {tGrps.length === 1 ? 'group' : 'groups'}
+                          {isAdmin && tPerf.avgQuizPct !== null
+                            ? ` · Quiz Avg ${tPerf.avgQuizPct}%`
+                            : ''}
                         </p>
                       </div>
                       <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -886,7 +1067,6 @@ export function Dashboard() {
           </div>
         )}
 
-        {/* Step 2: Groups of selected teacher */}
         {step === 'groups' && (
           <div>
             <div className="flex items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100">
@@ -945,7 +1125,6 @@ export function Dashboard() {
           </div>
         )}
 
-        {/* Step 3: Selected group details */}
         {step === 'group_detail' && selectedGroup && selectedGroupDetails && (
           <div className="space-y-5">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
@@ -1015,8 +1194,20 @@ export function Dashboard() {
         )}
       </div>
 
+      {isAdmin && (
+        <AdminEvaluationsPanel
+          branches={branches}
+          teachers={subjectTeachers}
+          groups={subjectGroups}
+          sessions={allGroupSessions}
+          evaluations={allEvaluations}
+          activeBranchId={selectedBranch.id}
+          onSelectTeacher={(tId) => handleSelectTeacher(tId)}
+        />
+      )}
+
       {/* Upcoming Exams scoped to branch + subject */}
-      <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 sm:p-5">
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-5">
         <h2 className="text-base font-bold text-slate-900 mb-3 flex items-center gap-2">
           <Calendar className="w-5 h-5 text-indigo-600" />
           Upcoming Exams ({selectedBranch.name} · {selectedSubject.name})
@@ -1063,6 +1254,254 @@ export function Dashboard() {
   );
 }
 
+function MetricProgressRow({
+  label,
+  pct,
+}: {
+  label: string;
+  pct: number | null;
+}) {
+  const safePct = pct === null ? 0 : Math.max(0, Math.min(100, pct));
+  const barColor =
+    pct === null
+      ? 'bg-slate-300'
+      : pct >= 75
+      ? 'bg-emerald-500'
+      : pct >= 50
+      ? 'bg-amber-500'
+      : 'bg-rose-500';
+
+  const textColor =
+    pct === null
+      ? 'text-slate-400'
+      : pct >= 75
+      ? 'text-emerald-700'
+      : pct >= 50
+      ? 'text-amber-700'
+      : 'text-rose-700';
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-xs">
+        <span className="text-slate-600 font-medium">{label}</span>
+        <span className={`font-bold ${textColor}`}>{pct !== null ? `${pct}%` : '—'}</span>
+      </div>
+      <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+        <div
+          className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+          style={{ width: `${safePct}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function AdminEvaluationsPanel({
+  branches,
+  teachers,
+  groups,
+  sessions,
+  evaluations,
+  activeBranchId,
+  onSelectBranch,
+  onSelectTeacher,
+}: {
+  branches: BranchItem[];
+  teachers: Profile[];
+  groups: GroupWithRelations[];
+  sessions: ExtendedSessionReport[];
+  evaluations: EvaluationWithMax[];
+  activeBranchId?: string | null;
+  onSelectBranch?: (branchId: string) => void;
+  onSelectTeacher?: (teacherId: string) => void;
+}) {
+  const [tab, setTab] = useState<EvalTab>('branches');
+
+  const branchCards = useMemo(() => {
+    return branches.map((branch) => {
+      const bGroups = groups.filter((g) => g.branch_id === branch.id);
+      const groupIds = new Set(bGroups.map((g) => g.id));
+      const summary = computePerformanceSummary({ groupIds, sessions, evaluations });
+      return { branch, groupsCount: bGroups.length, summary };
+    });
+  }, [branches, groups, sessions, evaluations]);
+
+  const teacherCards = useMemo(() => {
+    const scopedGroups = activeBranchId
+      ? groups.filter((g) => g.branch_id === activeBranchId)
+      : groups;
+
+    return teachers
+      .map((teacher) => {
+        const tGroups = scopedGroups.filter((g) => g.teacher_id === teacher.id);
+        const groupIds = new Set(tGroups.map((g) => g.id));
+        const summary = computePerformanceSummary({ groupIds, sessions, evaluations });
+        return {
+          teacher,
+          groupsCount: tGroups.length,
+          summary,
+        };
+      })
+      .filter((item) => item.groupsCount > 0)
+      .sort((a, b) => (b.summary.avgQuizPct ?? -1) - (a.summary.avgQuizPct ?? -1));
+  }, [teachers, groups, sessions, evaluations, activeBranchId]);
+
+  const groupCards = useMemo(() => {
+    return groups
+      .map((group) => {
+        const summary = computePerformanceSummary({
+          groupIds: new Set([group.id]),
+          sessions,
+          evaluations,
+        });
+        const teacherName =
+          teachers.find((t) => t.id === group.teacher_id)?.display_name || 'Unassigned';
+        return { group, teacherName, summary };
+      })
+      .sort((a, b) => (a.summary.avgQuizPct ?? 101) - (b.summary.avgQuizPct ?? 101))
+      .slice(0, 12);
+  }, [groups, sessions, evaluations, teachers]);
+
+  return (
+    <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center shadow-xs">
+            <BarChart3 className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Evaluations Overview</h2>
+            <p className="text-xs text-slate-500">
+              Live evaluations across branches, teachers, and groups
+            </p>
+          </div>
+        </div>
+
+        <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setTab('branches')}
+            className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+              tab === 'branches'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Branches ({branchCards.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('teachers')}
+            className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+              tab === 'teachers'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Teachers ({teacherCards.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('groups')}
+            className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer ${
+              tab === 'groups'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Groups ({groups.length})
+          </button>
+        </div>
+      </div>
+
+      {tab === 'branches' && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {branchCards.map(({ branch, groupsCount, summary }, idx) => (
+            <div
+              key={branch.id}
+              onClick={() => onSelectBranch?.(branch.id)}
+              className="rounded-xl border border-slate-200 hover:border-indigo-400 hover:shadow-xs p-4 space-y-3 transition-all cursor-pointer bg-gradient-to-b from-white to-slate-50/40"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  {idx === 0 && summary.avgQuizPct !== null && (
+                    <Award className="w-4 h-4 text-amber-500 shrink-0" />
+                  )}
+                  <span className="font-bold text-sm text-slate-900">{branch.name}</span>
+                </div>
+                <span className="text-xs font-medium text-slate-500">
+                  {groupsCount} groups · {summary.sessionsCount} sessions
+                </span>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <MetricProgressRow label="Quiz Average" pct={summary.avgQuizPct} />
+                <MetricProgressRow label="Committed Behavior" pct={summary.committedPct} />
+                <MetricProgressRow label="Homework Done Well" pct={summary.homeworkDonePct} />
+                <MetricProgressRow label="On-Time Pace" pct={summary.onTimePacePct} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === 'teachers' && (
+        <div className="divide-y divide-slate-100">
+          {teacherCards.length === 0 ? (
+            <p className="text-sm text-slate-400 py-6 text-center">No teacher evaluations yet.</p>
+          ) : (
+            teacherCards.map(({ teacher, groupsCount, summary }) => (
+              <div
+                key={teacher.id}
+                onClick={() => onSelectTeacher?.(teacher.id)}
+                className="py-3 px-2.5 rounded-lg hover:bg-slate-50 transition-colors flex flex-col lg:flex-row lg:items-center justify-between gap-3 cursor-pointer"
+              >
+                <div>
+                  <p className="text-sm font-bold text-slate-900">{teacher.display_name}</p>
+                  <p className="text-xs text-slate-500">
+                    {groupsCount} {groupsCount === 1 ? 'group' : 'groups'} · {summary.sessionsCount}{' '}
+                    sessions · {summary.evalsCount} evaluations
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 lg:w-[440px]">
+                  <MetricProgressRow label="Quiz" pct={summary.avgQuizPct} />
+                  <MetricProgressRow label="Committed" pct={summary.committedPct} />
+                  <MetricProgressRow label="Homework" pct={summary.homeworkDonePct} />
+                  <MetricProgressRow label="Pace" pct={summary.onTimePacePct} />
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {tab === 'groups' && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {groupCards.map(({ group, teacherName, summary }) => (
+            <div
+              key={group.id}
+              className="rounded-xl border border-slate-200 p-3.5 space-y-2.5 bg-white"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900 truncate">{group.name}</p>
+                  <p className="text-xs text-slate-500 truncate">{teacherName}</p>
+                </div>
+                <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 shrink-0">
+                  {summary.avgQuizPct !== null ? `${summary.avgQuizPct}%` : '—'}
+                </span>
+              </div>
+              <MetricProgressRow label="Homework Done" pct={summary.homeworkDonePct} />
+              <MetricProgressRow label="On-Time Pace" pct={summary.onTimePacePct} />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StatCard({
   icon: Icon,
   label,
@@ -1082,7 +1521,7 @@ function StatCard({
   };
 
   return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex items-center gap-3.5">
+    <div className="bg-white rounded-2xl shadow-xs border border-slate-200 p-4 flex items-center gap-3.5">
       <div
         className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${colorMap[color]}`}
       >
