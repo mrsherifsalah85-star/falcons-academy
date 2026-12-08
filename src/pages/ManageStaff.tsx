@@ -37,6 +37,7 @@ interface GroupOption {
   name: string;
   level?: string | null;
   branch_id?: string | null;
+  teacher_id?: string | null;
 }
 
 interface ParsedStaffRow {
@@ -189,7 +190,7 @@ export function ManageStaff() {
       supabase.from('profiles').select('*').order('created_at'),
       supabase.from('authorized_users').select('*').order('created_at'),
       supabase.from('branches').select('id, name').order('created_at', { ascending: true }),
-      supabase.from('groups').select('id, name, level, branch_id').order('name'),
+      supabase.from('groups').select('id, name, level, branch_id, teacher_id').order('name'),
       supabase.from('assistant_groups').select('assistant_id, group_id'),
     ]);
 
@@ -547,18 +548,37 @@ export function ManageStaff() {
       alert('You cannot delete your own account.');
       return;
     }
-    if (
-      !confirm(
-        `Remove ${p.display_name}? This will permanently delete their account and all associated data.`
-      )
-    )
-      return;
+
+    const linkedGroupsCount = groups.filter((g) => g.teacher_id === p.id).length;
+    const warningMsg =
+      linkedGroupsCount > 0
+        ? `Remove ${p.display_name}? ${linkedGroupsCount} assigned group(s) will be kept and become unassigned (no teacher). This will permanently delete their staff account.`
+        : `Remove ${p.display_name}? This will permanently delete their account.`;
+
+    if (!confirm(warningMsg)) return;
+
+    if (linkedGroupsCount > 0) {
+      const { error: detachError } = await supabase
+        .from('groups')
+        .update({ teacher_id: null })
+        .eq('teacher_id', p.id);
+
+      if (detachError) {
+        alert('Could not unassign groups before deleting: ' + detachError.message);
+        return;
+      }
+    }
+
     const { error } = await supabase.from('profiles').delete().eq('id', p.id);
     if (error) {
       alert('Could not delete: ' + error.message);
       return;
     }
-    setStaff(staff.filter((s) => s.id !== p.id));
+
+    setGroups((prev) =>
+      prev.map((g) => (g.teacher_id === p.id ? { ...g, teacher_id: null } : g))
+    );
+    setStaff((prev) => prev.filter((s) => s.id !== p.id));
   };
 
   if (loading) {
