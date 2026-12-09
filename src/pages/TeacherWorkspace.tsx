@@ -1264,8 +1264,12 @@ export function TeacherWorkspace() {
 
       if (shareConfig.quiz.mode === 'all') {
         if (rankedQuizEntries.length > 0) {
+          let currentRank = 1;
           const rankedLines = rankedQuizEntries.map((item, idx) => {
-            const rankLabel = getOrdinalLabel(idx + 1);
+            if (idx > 0 && item.score < rankedQuizEntries[idx - 1].score) {
+              currentRank = idx + 1;
+            }
+            const rankLabel = getOrdinalLabel(currentRank);
             return `${rankLabel} - ${item.name} (${item.score}/${maxQuiz})`;
           });
           sections.push(`*نتائج الكويز (ترتيب تنازلي):*\n${formatBulletLines(rankedLines)}`);
