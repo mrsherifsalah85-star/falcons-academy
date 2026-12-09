@@ -122,11 +122,11 @@ function getNotesValue(ev?: Partial<Evaluation> | null): string {
   return typeof raw === 'string' ? raw : raw != null ? String(raw) : '';
 }
 
-function getOrdinalLabel(rank: number): string {
-  if (rank === 1) return 'The First';
-  if (rank === 2) return 'Second';
-  if (rank === 3) return 'Third';
-  return `${rank}th`;
+function getComeRankHeading(rank: number): string {
+  if (rank === 1) return 'Come first:';
+  if (rank === 2) return 'Come second:';
+  if (rank === 3) return 'Come third:';
+  return `Come ${rank}th:`;
 }
 
 /**
@@ -1264,15 +1264,34 @@ export function TeacherWorkspace() {
 
       if (shareConfig.quiz.mode === 'all') {
         if (rankedQuizEntries.length > 0) {
-          let denseRank = 1;
-          const rankedLines = rankedQuizEntries.map((item, idx) => {
-            if (idx > 0 && item.score < rankedQuizEntries[idx - 1].score) {
-              denseRank += 1;
+          const tierGroups: { rank: number; score: number; namesWithScore: string[] }[] = [];
+          let currentRank = 1;
+
+          for (const item of rankedQuizEntries) {
+            const lastTier = tierGroups[tierGroups.length - 1];
+            if (!lastTier) {
+              tierGroups.push({
+                rank: currentRank,
+                score: item.score,
+                namesWithScore: [`${item.name} (${item.score}/${maxQuiz})`],
+              });
+            } else if (item.score === lastTier.score) {
+              lastTier.namesWithScore.push(`${item.name} (${item.score}/${maxQuiz})`);
+            } else {
+              currentRank += 1;
+              tierGroups.push({
+                rank: currentRank,
+                score: item.score,
+                namesWithScore: [`${item.name} (${item.score}/${maxQuiz})`],
+              });
             }
-            const rankLabel = getOrdinalLabel(denseRank);
-            return `${rankLabel} - ${item.name} (${item.score}/${maxQuiz})`;
-          });
-          sections.push(`*نتائج الكويز (ترتيب تنازلي):*\n${formatBulletLines(rankedLines)}`);
+          }
+
+          const groupedBlocks = tierGroups.map(
+            (tier) => `${getComeRankHeading(tier.rank)}\n${formatBulletLines(tier.namesWithScore)}`
+          );
+
+          sections.push(`*نتائج الكويز (ترتيب تنازلي):*\n\n${groupedBlocks.join('\n\n')}`);
         }
       } else {
         const lowQuizNames = rankedQuizEntries
