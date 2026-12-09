@@ -96,7 +96,7 @@ export function DashboardLayout({
       >
         <div className="p-5 flex items-center gap-3 border-b border-slate-800">
           <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center shrink-0 overflow-hidden">
-            <img src="/IMG-20261118-WA0043.jpg" alt="Falcons Academy logo" className="w-full h-full object-cover" />
+            <img src="/IMG-20261116-WA0043.jpg" alt="Falcons Academy logo" className="w-full h-full object-cover" />
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold text-white truncate">Falcons Academy</p>
@@ -158,7 +158,7 @@ export function DashboardLayout({
             <Menu className="w-6 h-6" />
           </button>
           <div className="flex items-center gap-2">
-            <img src="/IMG-20261118-WA0043.jpg" alt="Falcons Academy logo" className="w-7 h-7 rounded-md object-cover" />
+            <img src="/IMG-20261116-WA0043.jpg" alt="Falcons Academy logo" className="w-7 h-7 rounded-md object-cover" />
             <span className="font-semibold text-slate-800">Falcons Academy</span>
           </div>
           <button
