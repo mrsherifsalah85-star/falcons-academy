@@ -97,7 +97,7 @@ export function Login() {
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-28 h-28 rounded-2xl bg-white mb-4 shadow-lg shadow-black/20 overflow-hidden">
-            <img src="/IMG-20261118-WA0043.jpg" alt="Falcons Academy logo" className="w-full h-full object-cover" />
+            <img src="/IMG-20261116-WA0043.jpg" alt="Falcons Academy logo" className="w-full h-full object-cover" />
           </div>
           <h1 className="text-2xl font-bold text-white">Falcons Academy</h1>
           <p className="text-slate-400 mt-2">Management System</p>
