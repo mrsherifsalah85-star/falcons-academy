@@ -1267,7 +1267,7 @@ export function TeacherWorkspace() {
           let currentRank = 1;
           const rankedLines = rankedQuizEntries.map((item, idx) => {
             if (idx > 0 && item.score < rankedQuizEntries[idx - 1].score) {
-              currentRank = idx + 1;
+              currentRank += 1;
             }
             const rankLabel = getOrdinalLabel(currentRank);
             return `${rankLabel} - ${item.name} (${item.score}/${maxQuiz})`;
