@@ -26,11 +26,23 @@ import {
   History,
 } from 'lucide-react';
 
+const ATTENDANCE_OPTIONS = ['Present', 'Absent'] as const;
+type AttendanceStatus = (typeof ATTENDANCE_OPTIONS)[number];
+
 const READING_OPTIONS = ['Good', 'Needs Practice', 'Needs Study More'];
 const HOMEWORK_OPTIONS = ['Done Well', 'Careless', 'Not Done'];
 const BEHAVIOR_OPTIONS = ['Committed', 'Disruptive'];
 
-type BuiltinShareKey = 'quiz' | 'dictation' | 'reading' | 'homework' | 'behavior';
+const NOTES_FIELD_KEY = '__session_notes__';
+
+type BuiltinShareKey =
+  | 'attendance'
+  | 'dictation'
+  | 'homework'
+  | 'reading'
+  | 'quiz'
+  | 'behavior'
+  | 'notes';
 type FieldMode = 'alerts' | 'all';
 type PaceStatus = 'on_time' | 'delayed' | 'faster';
 
@@ -67,11 +79,13 @@ interface FieldShareConfig {
 }
 
 interface ShareConfigState {
-  quiz: FieldShareConfig;
+  attendance: FieldShareConfig;
   dictation: FieldShareConfig;
-  reading: FieldShareConfig;
   homework: FieldShareConfig;
+  reading: FieldShareConfig;
+  quiz: FieldShareConfig;
   behavior: FieldShareConfig;
+  notes: FieldShareConfig;
   custom: Record<string, FieldShareConfig>;
 }
 
@@ -88,13 +102,81 @@ const DEFAULT_FIELD_CONFIG: FieldShareConfig = {
 };
 
 const DEFAULT_SHARE_CONFIG: ShareConfigState = {
-  quiz: { ...DEFAULT_FIELD_CONFIG },
+  attendance: { enabled: true, mode: 'alerts' },
   dictation: { ...DEFAULT_FIELD_CONFIG },
-  reading: { ...DEFAULT_FIELD_CONFIG },
   homework: { ...DEFAULT_FIELD_CONFIG },
+  reading: { ...DEFAULT_FIELD_CONFIG },
+  quiz: { enabled: true, mode: 'all' },
   behavior: { ...DEFAULT_FIELD_CONFIG },
+  notes: { enabled: true, mode: 'alerts' },
   custom: {},
 };
+
+function getAttendanceStatus(ev?: Partial<Evaluation> | null): AttendanceStatus {
+  const raw = ev?.custom_data?.attendance;
+  return raw === 'Absent' ? 'Absent' : 'Present';
+}
+
+function getNotesValue(ev?: Partial<Evaluation> | null): string {
+  const raw = ev?.custom_data?.[NOTES_FIELD_KEY];
+  return typeof raw === 'string' ? raw : raw != null ? String(raw) : '';
+}
+
+function getOrdinalLabel(rank: number): string {
+  if (rank === 1) return 'The First';
+  if (rank === 2) return 'Second';
+  if (rank === 3) return 'Third';
+  return `${rank}th`;
+}
+
+/**
+ * Helper for cumulative student evaluation screens:
+ * Excludes sessions where the student was marked "Absent" from score averages
+ * so absences never pull down grade averages like zeros.
+ */
+export function computeStudentAttendanceAndAverage(
+  records: Array<{
+    attendance?: string | null;
+    quiz_score?: number | null;
+    quiz_max_score?: number | null;
+    dictation?: number | null;
+    dictation_max_score?: number | null;
+  }>
+) {
+  let totalSessions = 0;
+  let presentSessions = 0;
+  let absentSessions = 0;
+  let percentageSum = 0;
+  let gradedCount = 0;
+
+  for (const r of records) {
+    totalSessions += 1;
+    if (r.attendance === 'Absent') {
+      absentSessions += 1;
+      continue;
+    }
+    presentSessions += 1;
+
+    const maxQuiz = r.quiz_max_score && r.quiz_max_score > 0 ? r.quiz_max_score : 100;
+    if (r.quiz_score !== null && r.quiz_score !== undefined && !Number.isNaN(Number(r.quiz_score))) {
+      percentageSum += (Number(r.quiz_score) / maxQuiz) * 100;
+      gradedCount += 1;
+    }
+  }
+
+  const attendanceRate =
+    totalSessions > 0 ? Math.round((presentSessions / totalSessions) * 100) : 100;
+  const averagePercentage =
+    gradedCount > 0 ? Number((percentageSum / gradedCount).toFixed(1)) : null;
+
+  return {
+    totalSessions,
+    presentSessions,
+    absentSessions,
+    attendanceRate,
+    averagePercentage,
+  };
+}
 
 function extractErrorMessage(err: unknown, fallback = 'Failed to save'): string {
   if (err instanceof Error && err.message) return err.message;
@@ -799,15 +881,23 @@ export function TeacherWorkspace() {
 
       for (const student of students) {
         const existing = evaluations.find((e) => e.student_id === student.id);
+        const attendance = getAttendanceStatus(existing);
+        const isAbsent = attendance === 'Absent';
+        const mergedCustomData = {
+          ...(existing?.custom_data ?? {}),
+          attendance,
+          [NOTES_FIELD_KEY]: getNotesValue(existing),
+        };
+
         const payload = {
           session_report_id: reportId,
           student_id: student.id,
-          quiz_score: existing?.quiz_score ?? null,
-          dictation: existing?.dictation ?? null,
-          reading: existing?.reading ?? null,
-          homework: existing?.homework ?? null,
-          behavior: existing?.behavior ?? 'Committed',
-          custom_data: existing?.custom_data ?? {},
+          quiz_score: isAbsent ? null : existing?.quiz_score ?? null,
+          dictation: isAbsent ? null : existing?.dictation ?? null,
+          reading: isAbsent ? null : existing?.reading ?? null,
+          homework: isAbsent ? null : existing?.homework ?? null,
+          behavior: isAbsent ? 'Committed' : existing?.behavior ?? 'Committed',
+          custom_data: mergedCustomData,
         };
 
         if (existing?.id) {
@@ -908,7 +998,16 @@ export function TeacherWorkspace() {
 
   const getOrCreateEval = (studentId: string): Evaluation => {
     const evalRow = evaluations.find((e) => e.student_id === studentId);
-    if (evalRow) return evalRow;
+    if (evalRow) {
+      return {
+        ...evalRow,
+        custom_data: {
+          ...(evalRow.custom_data ?? {}),
+          attendance: getAttendanceStatus(evalRow),
+          [NOTES_FIELD_KEY]: getNotesValue(evalRow),
+        },
+      };
+    }
     return {
       id: '',
       session_report_id: selectedReport?.id ?? '',
@@ -918,7 +1017,7 @@ export function TeacherWorkspace() {
       reading: null,
       homework: null,
       behavior: 'Committed',
-      custom_data: {},
+      custom_data: { attendance: 'Present', [NOTES_FIELD_KEY]: '' },
       created_at: '',
     };
   };
@@ -939,10 +1038,57 @@ export function TeacherWorkspace() {
         reading: field === 'reading' ? (value as string | null) : null,
         homework: field === 'homework' ? (value as string | null) : null,
         behavior: field === 'behavior' ? String(value ?? 'Committed') : 'Committed',
-        custom_data: {},
+        custom_data: { attendance: 'Present', [NOTES_FIELD_KEY]: '' },
         created_at: '',
       };
       setEvaluations([...evaluations, newEval]);
+    }
+  };
+
+  const updateAttendance = (studentId: string, status: AttendanceStatus) => {
+    const existing = evaluations.find((e) => e.student_id === studentId);
+    const nextCustom = {
+      ...(existing?.custom_data ?? {}),
+      attendance: status,
+      [NOTES_FIELD_KEY]: getNotesValue(existing),
+    };
+
+    if (existing) {
+      setEvaluations(
+        evaluations.map((e) =>
+          e.student_id === studentId
+            ? {
+                ...e,
+                ...(status === 'Absent'
+                  ? {
+                      quiz_score: null,
+                      dictation: null,
+                      reading: null,
+                      homework: null,
+                      behavior: 'Committed',
+                    }
+                  : {}),
+                custom_data: nextCustom,
+              }
+            : e
+        )
+      );
+    } else {
+      setEvaluations([
+        ...evaluations,
+        {
+          id: '',
+          session_report_id: selectedReport?.id ?? '',
+          student_id: studentId,
+          quiz_score: null,
+          dictation: null,
+          reading: null,
+          homework: null,
+          behavior: 'Committed',
+          custom_data: nextCustom,
+          created_at: '',
+        },
+      ]);
     }
   };
 
@@ -972,7 +1118,7 @@ export function TeacherWorkspace() {
           reading: null,
           homework: null,
           behavior: 'Committed',
-          custom_data: { [colId]: value },
+          custom_data: { attendance: 'Present', [colId]: value },
           created_at: '',
         },
       ]);
@@ -1083,33 +1229,51 @@ export function TeacherWorkspace() {
     const maxQuiz = quizMaxScore > 0 ? quizMaxScore : 100;
     const maxDictation = dictationMaxScore > 0 ? dictationMaxScore : 10;
 
+    const absentStudents = students.filter((s) => {
+      const ev = evaluations.find((e) => e.student_id === s.id);
+      return getAttendanceStatus(ev) === 'Absent';
+    });
+    const presentStudents = students.filter((s) => {
+      const ev = evaluations.find((e) => e.student_id === s.id);
+      return getAttendanceStatus(ev) !== 'Absent';
+    });
+
     const sections: string[] = [];
 
-    if (shareConfig.quiz.enabled) {
-      if (shareConfig.quiz.mode === 'all') {
-        const allQuizLines = students
-          .map((s) => {
-            const ev = evaluations.find((e) => e.student_id === s.id);
-            if (ev?.quiz_score === null || ev?.quiz_score === undefined) return null;
-            const score = Number(ev.quiz_score);
-            if (Number.isNaN(score)) return null;
-            return `${s.name} (${score}/${maxQuiz})`;
-          })
-          .filter((item): item is string => Boolean(item));
+    if (shareConfig.attendance.enabled && absentStudents.length > 0) {
+      sections.push(
+        `*الغياب (Absent):*\n${formatBulletLines(absentStudents.map((s) => s.name))}`
+      );
+    }
 
-        if (allQuizLines.length > 0) {
-          sections.push(`*نتائج الكويز (جميع الطلاب):*\n${formatBulletLines(allQuizLines)}`);
+    if (shareConfig.quiz.enabled) {
+      const rankedQuizEntries = presentStudents
+        .map((s) => {
+          const ev = evaluations.find((e) => e.student_id === s.id);
+          if (ev?.quiz_score === null || ev?.quiz_score === undefined) return null;
+          const score = Number(ev.quiz_score);
+          if (Number.isNaN(score)) return null;
+          return {
+            name: s.name,
+            score,
+            pct: (score / maxQuiz) * 100,
+          };
+        })
+        .filter((item): item is { name: string; score: number; pct: number } => Boolean(item))
+        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+
+      if (shareConfig.quiz.mode === 'all') {
+        if (rankedQuizEntries.length > 0) {
+          const rankedLines = rankedQuizEntries.map((item, idx) => {
+            const rankLabel = getOrdinalLabel(idx + 1);
+            return `${rankLabel} - ${item.name} (${item.score}/${maxQuiz})`;
+          });
+          sections.push(`*نتائج الكويز (ترتيب تنازلي):*\n${formatBulletLines(rankedLines)}`);
         }
       } else {
-        const lowQuizNames = students
-          .filter((s) => {
-            const ev = evaluations.find((e) => e.student_id === s.id);
-            if (ev?.quiz_score === null || ev?.quiz_score === undefined) return false;
-            const score = Number(ev.quiz_score);
-            if (Number.isNaN(score)) return false;
-            return (score / maxQuiz) * 100 < 70;
-          })
-          .map((s) => s.name);
+        const lowQuizNames = rankedQuizEntries
+          .filter((item) => item.pct < 70)
+          .map((item) => item.name);
 
         if (lowQuizNames.length > 0) {
           sections.push(
@@ -1121,7 +1285,7 @@ export function TeacherWorkspace() {
 
     if (shareConfig.dictation.enabled) {
       if (shareConfig.dictation.mode === 'all') {
-        const allDictationLines = students
+        const allDictationLines = presentStudents
           .map((s) => {
             const ev = evaluations.find((e) => e.student_id === s.id);
             if (ev?.dictation === null || ev?.dictation === undefined) return null;
@@ -1135,7 +1299,7 @@ export function TeacherWorkspace() {
           sections.push(`*نتائج الإملاء (جميع الطلاب):*\n${formatBulletLines(allDictationLines)}`);
         }
       } else {
-        const lowDictationNames = students
+        const lowDictationNames = presentStudents
           .filter((s) => {
             const ev = evaluations.find((e) => e.student_id === s.id);
             if (ev?.dictation === null || ev?.dictation === undefined) return false;
@@ -1153,36 +1317,9 @@ export function TeacherWorkspace() {
       }
     }
 
-    if (shareConfig.reading.enabled) {
-      if (shareConfig.reading.mode === 'all') {
-        const allReadingLines = students
-          .map((s) => {
-            const ev = evaluations.find((e) => e.student_id === s.id);
-            if (!ev?.reading) return null;
-            return `${s.name} (${ev.reading})`;
-          })
-          .filter((item): item is string => Boolean(item));
-
-        if (allReadingLines.length > 0) {
-          sections.push(`*القراءة (جميع الطلاب):*\n${formatBulletLines(allReadingLines)}`);
-        }
-      } else {
-        const readingAlertNames = students
-          .filter((s) => {
-            const ev = evaluations.find((e) => e.student_id === s.id);
-            return ev?.reading === 'Needs Practice' || ev?.reading === 'Needs Study More';
-          })
-          .map((s) => s.name);
-
-        if (readingAlertNames.length > 0) {
-          sections.push(`*متابعة القراءة:*\n${formatBulletLines(readingAlertNames)}`);
-        }
-      }
-    }
-
     if (shareConfig.homework.enabled) {
       if (shareConfig.homework.mode === 'all') {
-        const allHomeworkLines = students
+        const allHomeworkLines = presentStudents
           .map((s) => {
             const ev = evaluations.find((e) => e.student_id === s.id);
             if (!ev?.homework) return null;
@@ -1194,7 +1331,7 @@ export function TeacherWorkspace() {
           sections.push(`*الواجب (جميع الطلاب):*\n${formatBulletLines(allHomeworkLines)}`);
         }
       } else {
-        const homeworkAlertNames = students
+        const homeworkAlertNames = presentStudents
           .filter((s) => {
             const ev = evaluations.find((e) => e.student_id === s.id);
             return ev?.homework === 'Careless' || ev?.homework === 'Not Done';
@@ -1209,9 +1346,36 @@ export function TeacherWorkspace() {
       }
     }
 
+    if (shareConfig.reading.enabled) {
+      if (shareConfig.reading.mode === 'all') {
+        const allReadingLines = presentStudents
+          .map((s) => {
+            const ev = evaluations.find((e) => e.student_id === s.id);
+            if (!ev?.reading) return null;
+            return `${s.name} (${ev.reading})`;
+          })
+          .filter((item): item is string => Boolean(item));
+
+        if (allReadingLines.length > 0) {
+          sections.push(`*القراءة (جميع الطلاب):*\n${formatBulletLines(allReadingLines)}`);
+        }
+      } else {
+        const readingAlertNames = presentStudents
+          .filter((s) => {
+            const ev = evaluations.find((e) => e.student_id === s.id);
+            return ev?.reading === 'Needs Practice' || ev?.reading === 'Needs Study More';
+          })
+          .map((s) => s.name);
+
+        if (readingAlertNames.length > 0) {
+          sections.push(`*متابعة القراءة:*\n${formatBulletLines(readingAlertNames)}`);
+        }
+      }
+    }
+
     if (shareConfig.behavior.enabled) {
       if (shareConfig.behavior.mode === 'all') {
-        const allBehaviorLines = students.map((s) => {
+        const allBehaviorLines = presentStudents.map((s) => {
           const ev = evaluations.find((e) => e.student_id === s.id);
           const beh = ev?.behavior || 'Committed';
           return `${s.name} (${beh})`;
@@ -1221,7 +1385,7 @@ export function TeacherWorkspace() {
           sections.push(`*السلوك (جميع الطلاب):*\n${formatBulletLines(allBehaviorLines)}`);
         }
       } else {
-        const disruptiveNames = students
+        const disruptiveNames = presentStudents
           .filter((s) => {
             const ev = evaluations.find((e) => e.student_id === s.id);
             return ev?.behavior === 'Disruptive';
@@ -1236,12 +1400,27 @@ export function TeacherWorkspace() {
       }
     }
 
+    if (shareConfig.notes.enabled) {
+      const noteLines = students
+        .map((s) => {
+          const ev = evaluations.find((e) => e.student_id === s.id);
+          const note = getNotesValue(ev).trim();
+          if (!note) return null;
+          return `${s.name}: ${note}`;
+        })
+        .filter((item): item is string => Boolean(item));
+
+      if (noteLines.length > 0) {
+        sections.push(`*ملاحظات (Notes):*\n${formatBulletLines(noteLines)}`);
+      }
+    }
+
     for (const col of customColumns) {
       const cfg = shareConfig.custom[col.id] ?? { ...DEFAULT_FIELD_CONFIG };
       if (!cfg.enabled) continue;
 
       if (cfg.mode === 'all') {
-        const allCustomLines = students
+        const allCustomLines = presentStudents
           .map((s) => {
             const ev = evaluations.find((e) => e.student_id === s.id);
             const val = ev?.custom_data?.[col.id];
@@ -1254,7 +1433,7 @@ export function TeacherWorkspace() {
           sections.push(`*${col.name} (جميع الطلاب):*\n${formatBulletLines(allCustomLines)}`);
         }
       } else {
-        const alertCustomNames = students
+        const alertCustomNames = presentStudents
           .filter((s) => {
             const ev = evaluations.find((e) => e.student_id === s.id);
             const val = ev?.custom_data?.[col.id];
@@ -1292,7 +1471,7 @@ export function TeacherWorkspace() {
     }
     const coursesLine =
       activeCoursesLines.length > 0
-        ? `\n\u{1F4C8} *الكورسات المنفذة في الجلسة:*\n${activeCoursesLines.join('\n')}`
+        ? `\n\u{1F4C8} *Course:*\n${activeCoursesLines.join('\n')}`
         : '';
 
     const message =
@@ -1825,13 +2004,13 @@ ${followUpSection}
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                     <th className="py-3 px-4 min-w-[170px]">Student</th>
-                    <th className="py-3 px-3 text-center min-w-[120px]">
-                      <div>Quiz ({quizMaxScore})</div>
+                    <th className="py-3 px-3 text-center min-w-[130px]">
+                      <div>Attendance</div>
                       <ColumnShareControls
-                        config={shareConfig.quiz}
-                        onToggleEnabled={() => toggleBuiltinEnabled('quiz')}
-                        onToggleMode={() => toggleBuiltinMode('quiz')}
-                        label="Quiz"
+                        config={shareConfig.attendance}
+                        onToggleEnabled={() => toggleBuiltinEnabled('attendance')}
+                        onToggleMode={() => toggleBuiltinMode('attendance')}
+                        label="Attendance"
                       />
                     </th>
                     <th className="py-3 px-3 text-center min-w-[120px]">
@@ -1844,6 +2023,15 @@ ${followUpSection}
                       />
                     </th>
                     <th className="py-3 px-3 text-center min-w-[145px]">
+                      <div>Homework</div>
+                      <ColumnShareControls
+                        config={shareConfig.homework}
+                        onToggleEnabled={() => toggleBuiltinEnabled('homework')}
+                        onToggleMode={() => toggleBuiltinMode('homework')}
+                        label="Homework"
+                      />
+                    </th>
+                    <th className="py-3 px-3 text-center min-w-[145px]">
                       <div>Reading</div>
                       <ColumnShareControls
                         config={shareConfig.reading}
@@ -1852,13 +2040,13 @@ ${followUpSection}
                         label="Reading"
                       />
                     </th>
-                    <th className="py-3 px-3 text-center min-w-[145px]">
-                      <div>Homework</div>
+                    <th className="py-3 px-3 text-center min-w-[120px]">
+                      <div>Quizzes ({quizMaxScore})</div>
                       <ColumnShareControls
-                        config={shareConfig.homework}
-                        onToggleEnabled={() => toggleBuiltinEnabled('homework')}
-                        onToggleMode={() => toggleBuiltinMode('homework')}
-                        label="Homework"
+                        config={shareConfig.quiz}
+                        onToggleEnabled={() => toggleBuiltinEnabled('quiz')}
+                        onToggleMode={() => toggleBuiltinMode('quiz')}
+                        label="Quizzes"
                       />
                     </th>
                     <th className="py-3 px-3 text-center min-w-[135px]">
@@ -1868,6 +2056,15 @@ ${followUpSection}
                         onToggleEnabled={() => toggleBuiltinEnabled('behavior')}
                         onToggleMode={() => toggleBuiltinMode('behavior')}
                         label="Behavior"
+                      />
+                    </th>
+                    <th className="py-3 px-3 text-center min-w-[165px]">
+                      <div>Notes</div>
+                      <ColumnShareControls
+                        config={shareConfig.notes}
+                        onToggleEnabled={() => toggleBuiltinEnabled('notes')}
+                        onToggleMode={() => toggleBuiltinMode('notes')}
+                        label="Notes"
                       />
                     </th>
                     {customColumns.map((col) => (
@@ -1897,7 +2094,7 @@ ${followUpSection}
                   {students.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={6 + customColumns.length}
+                        colSpan={8 + customColumns.length}
                         className="py-10 text-center text-slate-400"
                       >
                         No students in this group yet. Click &ldquo;Add Student&rdquo; above.
@@ -1906,26 +2103,41 @@ ${followUpSection}
                   ) : (
                     students.map((st) => {
                       const ev = getOrCreateEval(st.id);
+                      const attendance = getAttendanceStatus(ev);
+                      const isAbsent = attendance === 'Absent';
+                      const notesVal = getNotesValue(ev);
+
                       return (
-                        <tr key={st.id} className="hover:bg-slate-50/70">
+                        <tr
+                          key={st.id}
+                          className={isAbsent ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'}
+                        >
                           <td className="py-2.5 px-4 font-medium text-slate-800">{st.name}</td>
+
                           <td className="py-2.5 px-3 text-center">
-                            <input
-                              type="number"
-                              value={ev.quiz_score ?? ''}
+                            <select
+                              value={attendance}
                               onChange={(e) =>
-                                updateEval(
-                                  st.id,
-                                  'quiz_score',
-                                  e.target.value === '' ? null : Number(e.target.value)
-                                )
+                                updateAttendance(st.id, e.target.value as AttendanceStatus)
                               }
-                              className="w-20 px-2 py-1.5 rounded border border-slate-300 text-center text-sm"
-                            />
+                              className={`px-2.5 py-1.5 rounded border text-xs font-semibold bg-white ${
+                                isAbsent
+                                  ? 'border-rose-300 text-rose-700 bg-rose-50'
+                                  : 'border-emerald-300 text-emerald-700 bg-emerald-50/60'
+                              }`}
+                            >
+                              {ATTENDANCE_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
                           </td>
+
                           <td className="py-2.5 px-3 text-center">
                             <input
                               type="number"
+                              disabled={isAbsent}
                               value={ev.dictation ?? ''}
                               onChange={(e) =>
                                 updateEval(
@@ -1934,32 +2146,18 @@ ${followUpSection}
                                   e.target.value === '' ? null : Number(e.target.value)
                                 )
                               }
-                              className="w-20 px-2 py-1.5 rounded border border-slate-300 text-center text-sm"
+                              className="w-20 px-2 py-1.5 rounded border border-slate-300 text-center text-sm disabled:bg-slate-100 disabled:text-slate-400"
                             />
                           </td>
+
                           <td className="py-2.5 px-3 text-center">
                             <select
-                              value={ev.reading ?? ''}
-                              onChange={(e) =>
-                                updateEval(st.id, 'reading', e.target.value || null)
-                              }
-                              className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white"
-                            >
-                              <option value="">—</option>
-                              {READING_OPTIONS.map((opt) => (
-                                <option key={opt} value={opt}>
-                                  {opt}
-                                </option>
-                              ))}
-                            </select>
-                          </td>
-                          <td className="py-2.5 px-3 text-center">
-                            <select
+                              disabled={isAbsent}
                               value={ev.homework ?? ''}
                               onChange={(e) =>
                                 updateEval(st.id, 'homework', e.target.value || null)
                               }
-                              className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white"
+                              className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
                             >
                               <option value="">—</option>
                               {HOMEWORK_OPTIONS.map((opt) => (
@@ -1969,11 +2167,47 @@ ${followUpSection}
                               ))}
                             </select>
                           </td>
+
                           <td className="py-2.5 px-3 text-center">
                             <select
+                              disabled={isAbsent}
+                              value={ev.reading ?? ''}
+                              onChange={(e) =>
+                                updateEval(st.id, 'reading', e.target.value || null)
+                              }
+                              className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                            >
+                              <option value="">—</option>
+                              {READING_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-center">
+                            <input
+                              type="number"
+                              disabled={isAbsent}
+                              value={ev.quiz_score ?? ''}
+                              onChange={(e) =>
+                                updateEval(
+                                  st.id,
+                                  'quiz_score',
+                                  e.target.value === '' ? null : Number(e.target.value)
+                                )
+                              }
+                              className="w-20 px-2 py-1.5 rounded border border-slate-300 text-center text-sm disabled:bg-slate-100 disabled:text-slate-400"
+                            />
+                          </td>
+
+                          <td className="py-2.5 px-3 text-center">
+                            <select
+                              disabled={isAbsent}
                               value={ev.behavior ?? 'Committed'}
                               onChange={(e) => updateEval(st.id, 'behavior', e.target.value)}
-                              className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white"
+                              className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
                             >
                               {BEHAVIOR_OPTIONS.map((opt) => (
                                 <option key={opt} value={opt}>
@@ -1982,17 +2216,31 @@ ${followUpSection}
                               ))}
                             </select>
                           </td>
+
+                          <td className="py-2.5 px-3 text-center">
+                            <input
+                              type="text"
+                              value={notesVal}
+                              onChange={(e) =>
+                                updateCustomField(st.id, NOTES_FIELD_KEY, e.target.value)
+                              }
+                              placeholder="Write notes..."
+                              className="w-36 px-2.5 py-1.5 rounded border border-slate-300 text-xs bg-white"
+                            />
+                          </td>
+
                           {customColumns.map((col) => {
                             const val = ev.custom_data?.[col.id] ?? '';
                             return (
                               <td key={col.id} className="py-2.5 px-3 text-center">
                                 {col.column_type === 'dropdown' ? (
                                   <select
+                                    disabled={isAbsent}
                                     value={String(val)}
                                     onChange={(e) =>
                                       updateCustomField(st.id, col.id, e.target.value)
                                     }
-                                    className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white"
+                                    className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
                                   >
                                     <option value="">—</option>
                                     {(col.options || []).map((opt) => (
@@ -2004,11 +2252,12 @@ ${followUpSection}
                                 ) : (
                                   <input
                                     type={col.column_type === 'number' ? 'number' : 'text'}
+                                    disabled={isAbsent}
                                     value={String(val)}
                                     onChange={(e) =>
                                       updateCustomField(st.id, col.id, e.target.value)
                                     }
-                                    className="w-28 px-2 py-1.5 rounded border border-slate-300 text-xs"
+                                    className="w-28 px-2 py-1.5 rounded border border-slate-300 text-xs disabled:bg-slate-100 disabled:text-slate-400"
                                   />
                                 )}
                               </td>
