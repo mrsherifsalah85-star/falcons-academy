@@ -155,7 +155,8 @@ function getExtraPointsValue(ev?: Partial<ExtendedEvaluation> | null): number {
 
 function computeTaskPoints(
   ev: Partial<ExtendedEvaluation>,
-  customColumns: CustomColumn[]
+  customColumns: CustomColumn[],
+  quizMaxScore = 100
 ): number {
   if (getAttendanceStatus(ev) === 'Absent') return 0;
 
@@ -178,8 +179,12 @@ function computeTaskPoints(
 
   if (ev.quiz_score !== null && ev.quiz_score !== undefined && String(ev.quiz_score).trim() !== '') {
     const qScore = Number(ev.quiz_score);
-    if (!Number.isNaN(qScore) && qScore > 0) {
-      points += 1;
+    const safeMaxQuiz = quizMaxScore > 0 ? quizMaxScore : 100;
+    if (!Number.isNaN(qScore)) {
+      const quizPercentage = (qScore / safeMaxQuiz) * 100;
+      if (quizPercentage >= 90) {
+        points += 1;
+      }
     }
   }
 
@@ -831,7 +836,9 @@ export function TeacherWorkspace() {
       (r) => Boolean(r.course1_active) || Boolean(r.course2_active)
     );
 
+    const sessionQuizMaxMap = new Map<string, number>();
     for (const rep of sessionReports) {
+      sessionQuizMaxMap.set(rep.id, rep.quiz_max_score && rep.quiz_max_score > 0 ? rep.quiz_max_score : 100);
       if (!hasCourseFilter || Boolean(rep.course1_active) || Boolean(rep.course2_active)) {
         activeCourseSessionIds.add(rep.id);
       }
@@ -865,7 +872,8 @@ export function TeacherWorkspace() {
       const entry = totalsByStudent.get(ev.student_id);
       if (!entry) continue;
 
-      const tPts = computeTaskPoints(ev, customColumns);
+      const repQuizMax = sessionQuizMaxMap.get(ev.session_report_id) ?? quizMaxScore;
+      const tPts = computeTaskPoints(ev, customColumns, repQuizMax);
       const ePts = getExtraPointsValue(ev);
       entry.taskPoints += tPts;
       entry.extraPoints += ePts;
@@ -875,7 +883,6 @@ export function TeacherWorkspace() {
       }
     }
 
-    // Include live unsaved edits for the currently selected session so teacher sees instant feedback
     for (const st of students) {
       const entry = totalsByStudent.get(st.id);
       const liveEv = evaluations.find((e) => e.student_id === st.id);
@@ -887,10 +894,15 @@ export function TeacherWorkspace() {
             (e) => e.session_report_id === currentReportId && e.student_id === st.id
           )
         : undefined;
+      const savedQuizMax = currentReportId
+        ? sessionQuizMaxMap.get(currentReportId) ?? quizMaxScore
+        : quizMaxScore;
 
-      const liveTask = computeTaskPoints(liveEv, customColumns);
+      const liveTask = computeTaskPoints(liveEv, customColumns, quizMaxScore);
       const liveExtra = getExtraPointsValue(liveEv);
-      const savedTask = savedSameSession ? computeTaskPoints(savedSameSession, customColumns) : 0;
+      const savedTask = savedSameSession
+        ? computeTaskPoints(savedSameSession, customColumns, savedQuizMax)
+        : 0;
       const savedExtra = savedSameSession ? getExtraPointsValue(savedSameSession) : 0;
 
       entry.taskPoints += liveTask - savedTask;
@@ -901,7 +913,15 @@ export function TeacherWorkspace() {
     return Array.from(totalsByStudent.values()).sort(
       (a, b) => b.totalPoints - a.totalPoints || a.name.localeCompare(b.name)
     );
-  }, [students, sessionReports, allGroupEvaluations, evaluations, selectedReport, customColumns]);
+  }, [
+    students,
+    sessionReports,
+    allGroupEvaluations,
+    evaluations,
+    selectedReport,
+    customColumns,
+    quizMaxScore,
+  ]);
 
   const toggleBuiltinEnabled = (key: BuiltinShareKey) => {
     setShareConfig((prev) => ({
@@ -2322,7 +2342,7 @@ ${followUpSection}
 
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
                   <Sparkles className="w-3.5 h-3.5" />
-                  1 pt per completed item (Homework: Done Well only; Attendance excluded)
+                  1 pt/item (Quiz ≥ 90%, Homework: Done Well; Attendance excluded)
                 </span>
               </div>
 
@@ -2488,7 +2508,7 @@ ${followUpSection}
                       const notesVal = getNotesValue(ev);
                       const waAssignmentVal = getWhatsAppAssignmentValue(ev);
                       const extraPts = getExtraPointsValue(ev);
-                      const taskPts = computeTaskPoints(ev, customColumns);
+                      const taskPts = computeTaskPoints(ev, customColumns, quizMaxScore);
                       const sessionTotalPts = taskPts + extraPts;
 
                       const stickyCellBg = isAbsent
