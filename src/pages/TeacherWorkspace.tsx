@@ -24,6 +24,8 @@ import {
   TrendingUp,
   UserCheck,
   History,
+  Award,
+  Sparkles,
 } from 'lucide-react';
 
 const ATTENDANCE_OPTIONS = ['Present', 'Absent'] as const;
@@ -32,8 +34,12 @@ type AttendanceStatus = (typeof ATTENDANCE_OPTIONS)[number];
 const READING_OPTIONS = ['Good', 'Needs Practice', 'Needs Study More'];
 const HOMEWORK_OPTIONS = ['Done Well', 'Careless', 'Not Done'];
 const BEHAVIOR_OPTIONS = ['Committed', 'Disruptive'];
+const WHATSAPP_ASSIGNMENT_OPTIONS = ['Sent', 'Not Sent'] as const;
+type WhatsAppAssignmentStatus = (typeof WHATSAPP_ASSIGNMENT_OPTIONS)[number];
 
 const NOTES_FIELD_KEY = '__session_notes__';
+const WA_ASSIGNMENT_FIELD_KEY = '__whatsapp_assignment__';
+const EXTRA_POINTS_FIELD_KEY = '__extra_points__';
 
 type BuiltinShareKey =
   | 'attendance'
@@ -42,6 +48,7 @@ type BuiltinShareKey =
   | 'reading'
   | 'quiz'
   | 'behavior'
+  | 'whatsappAssignment'
   | 'notes';
 type FieldMode = 'alerts' | 'all';
 type PaceStatus = 'on_time' | 'delayed' | 'faster';
@@ -65,6 +72,11 @@ interface ExtendedSessionReport extends SessionReport {
   updated_by?: string | null;
 }
 
+interface ExtendedEvaluation extends Evaluation {
+  whatsapp_assignment?: string | null;
+  extra_points?: number | null;
+}
+
 interface SessionAuditLogEntry {
   id: string;
   session_id: string;
@@ -85,6 +97,7 @@ interface ShareConfigState {
   reading: FieldShareConfig;
   quiz: FieldShareConfig;
   behavior: FieldShareConfig;
+  whatsappAssignment: FieldShareConfig;
   notes: FieldShareConfig;
   custom: Record<string, FieldShareConfig>;
 }
@@ -108,18 +121,84 @@ const DEFAULT_SHARE_CONFIG: ShareConfigState = {
   reading: { ...DEFAULT_FIELD_CONFIG },
   quiz: { enabled: true, mode: 'all' },
   behavior: { ...DEFAULT_FIELD_CONFIG },
+  whatsappAssignment: { ...DEFAULT_FIELD_CONFIG },
   notes: { enabled: true, mode: 'alerts' },
   custom: {},
 };
 
-function getAttendanceStatus(ev?: Partial<Evaluation> | null): AttendanceStatus {
+function getAttendanceStatus(ev?: Partial<ExtendedEvaluation> | null): AttendanceStatus {
   const raw = ev?.custom_data?.attendance;
   return raw === 'Absent' ? 'Absent' : 'Present';
 }
 
-function getNotesValue(ev?: Partial<Evaluation> | null): string {
+function getNotesValue(ev?: Partial<ExtendedEvaluation> | null): string {
   const raw = ev?.custom_data?.[NOTES_FIELD_KEY];
   return typeof raw === 'string' ? raw : raw != null ? String(raw) : '';
+}
+
+function getWhatsAppAssignmentValue(
+  ev?: Partial<ExtendedEvaluation> | null
+): WhatsAppAssignmentStatus | '' {
+  const raw = ev?.whatsapp_assignment ?? ev?.custom_data?.[WA_ASSIGNMENT_FIELD_KEY];
+  if (raw === 'Sent' || raw === 'Not Sent') return raw;
+  return '';
+}
+
+function getExtraPointsValue(ev?: Partial<ExtendedEvaluation> | null): number {
+  const raw =
+    ev?.extra_points !== null && ev?.extra_points !== undefined
+      ? ev.extra_points
+      : ev?.custom_data?.[EXTRA_POINTS_FIELD_KEY];
+  const num = Number(raw);
+  return Number.isFinite(num) ? Math.trunc(num) : 0;
+}
+
+function computeTaskPoints(
+  ev: Partial<ExtendedEvaluation>,
+  customColumns: CustomColumn[]
+): number {
+  if (getAttendanceStatus(ev) === 'Absent') return 0;
+
+  let points = 0;
+
+  if (ev.dictation !== null && ev.dictation !== undefined && String(ev.dictation).trim() !== '') {
+    const dScore = Number(ev.dictation);
+    if (!Number.isNaN(dScore) && dScore > 0) {
+      points += 1;
+    }
+  }
+
+  if (ev.homework === 'Done Well') {
+    points += 1;
+  }
+
+  if (ev.reading === 'Good') {
+    points += 1;
+  }
+
+  if (ev.quiz_score !== null && ev.quiz_score !== undefined && String(ev.quiz_score).trim() !== '') {
+    const qScore = Number(ev.quiz_score);
+    if (!Number.isNaN(qScore) && qScore > 0) {
+      points += 1;
+    }
+  }
+
+  if (ev.behavior === 'Committed') {
+    points += 1;
+  }
+
+  if (getWhatsAppAssignmentValue(ev) === 'Sent') {
+    points += 1;
+  }
+
+  for (const col of customColumns) {
+    const val = ev.custom_data?.[col.id];
+    if (val !== null && val !== undefined && String(val).trim() !== '') {
+      points += 1;
+    }
+  }
+
+  return points;
 }
 
 function getComeRankHeading(rank: number): string {
@@ -349,7 +428,8 @@ export function TeacherWorkspace() {
   const [reportDate, setReportDate] = useState(new Date().toISOString().split('T')[0]);
   const [quizMaxScore, setQuizMaxScore] = useState(100);
   const [dictationMaxScore, setDictationMaxScore] = useState(10);
-  const [evaluations, setEvaluations] = useState<Evaluation[]>([]);
+  const [evaluations, setEvaluations] = useState<ExtendedEvaluation[]>([]);
+  const [allGroupEvaluations, setAllGroupEvaluations] = useState<ExtendedEvaluation[]>([]);
   const [customColumns, setCustomColumns] = useState<CustomColumn[]>([]);
   const [shareConfig, setShareConfig] = useState<ShareConfigState>(DEFAULT_SHARE_CONFIG);
 
@@ -420,6 +500,23 @@ export function TeacherWorkspace() {
     },
     [fetchProfilesByIds]
   );
+
+  const loadGroupCumulativeEvaluations = useCallback(async (reports: ExtendedSessionReport[]) => {
+    const sessionIds = reports.map((r) => r.id).filter(Boolean);
+    if (sessionIds.length === 0) {
+      setAllGroupEvaluations([]);
+      return;
+    }
+
+    const { data, error } = await supabase
+      .from('student_evaluations')
+      .select('*')
+      .in('session_report_id', sessionIds);
+
+    if (!error && data) {
+      setAllGroupEvaluations(data as ExtendedEvaluation[]);
+    }
+  }, []);
 
   const loadGroups = useCallback(async () => {
     if (!profile?.id) {
@@ -520,6 +617,7 @@ export function TeacherWorkspace() {
       setSessionReports([]);
       setSelectedReport(null);
       setAuditLogs([]);
+      setAllGroupEvaluations([]);
       return;
     }
 
@@ -564,11 +662,12 @@ export function TeacherWorkspace() {
         } else {
           const reports = (data as ExtendedSessionReport[]) || [];
           setSessionReports(reports);
+          await loadGroupCumulativeEvaluations(reports);
           const actorIds = reports.flatMap((r) => [r.updated_by, r.created_by, r.teacher_id]);
           await fetchProfilesByIds(actorIds.filter((id): id is string => Boolean(id)));
         }
       });
-  }, [selectedGroupId, fetchProfilesByIds]);
+  }, [selectedGroupId, fetchProfilesByIds, loadGroupCumulativeEvaluations]);
 
   useEffect(() => {
     if (!selectedReport) {
@@ -588,7 +687,7 @@ export function TeacherWorkspace() {
             text: extractErrorMessage(error, 'Failed to load evaluations'),
           });
         } else {
-          setEvaluations((data as Evaluation[]) || []);
+          setEvaluations((data as ExtendedEvaluation[]) || []);
         }
       });
 
@@ -725,6 +824,84 @@ export function TeacherWorkspace() {
     course2StartDate,
     reportDate,
   ]);
+
+  const courseLeaderboard = useMemo(() => {
+    const activeCourseSessionIds = new Set<string>();
+    const hasCourseFilter = sessionReports.some(
+      (r) => Boolean(r.course1_active) || Boolean(r.course2_active)
+    );
+
+    for (const rep of sessionReports) {
+      if (!hasCourseFilter || Boolean(rep.course1_active) || Boolean(rep.course2_active)) {
+        activeCourseSessionIds.add(rep.id);
+      }
+    }
+
+    const totalsByStudent = new Map<
+      string,
+      {
+        studentId: string;
+        name: string;
+        taskPoints: number;
+        extraPoints: number;
+        totalPoints: number;
+        sessionsCount: number;
+      }
+    >();
+
+    for (const st of students) {
+      totalsByStudent.set(st.id, {
+        studentId: st.id,
+        name: st.name,
+        taskPoints: 0,
+        extraPoints: 0,
+        totalPoints: 0,
+        sessionsCount: 0,
+      });
+    }
+
+    for (const ev of allGroupEvaluations) {
+      if (!activeCourseSessionIds.has(ev.session_report_id)) continue;
+      const entry = totalsByStudent.get(ev.student_id);
+      if (!entry) continue;
+
+      const tPts = computeTaskPoints(ev, customColumns);
+      const ePts = getExtraPointsValue(ev);
+      entry.taskPoints += tPts;
+      entry.extraPoints += ePts;
+      entry.totalPoints += tPts + ePts;
+      if (getAttendanceStatus(ev) !== 'Absent') {
+        entry.sessionsCount += 1;
+      }
+    }
+
+    // Include live unsaved edits for the currently selected session so teacher sees instant feedback
+    for (const st of students) {
+      const entry = totalsByStudent.get(st.id);
+      const liveEv = evaluations.find((e) => e.student_id === st.id);
+      if (!entry || !liveEv) continue;
+
+      const currentReportId = selectedReport?.id;
+      const savedSameSession = currentReportId
+        ? allGroupEvaluations.find(
+            (e) => e.session_report_id === currentReportId && e.student_id === st.id
+          )
+        : undefined;
+
+      const liveTask = computeTaskPoints(liveEv, customColumns);
+      const liveExtra = getExtraPointsValue(liveEv);
+      const savedTask = savedSameSession ? computeTaskPoints(savedSameSession, customColumns) : 0;
+      const savedExtra = savedSameSession ? getExtraPointsValue(savedSameSession) : 0;
+
+      entry.taskPoints += liveTask - savedTask;
+      entry.extraPoints += liveExtra - savedExtra;
+      entry.totalPoints = entry.taskPoints + entry.extraPoints;
+    }
+
+    return Array.from(totalsByStudent.values()).sort(
+      (a, b) => b.totalPoints - a.totalPoints || a.name.localeCompare(b.name)
+    );
+  }, [students, sessionReports, allGroupEvaluations, evaluations, selectedReport, customColumns]);
 
   const toggleBuiltinEnabled = (key: BuiltinShareKey) => {
     setShareConfig((prev) => ({
@@ -883,13 +1060,18 @@ export function TeacherWorkspace() {
         const existing = evaluations.find((e) => e.student_id === student.id);
         const attendance = getAttendanceStatus(existing);
         const isAbsent = attendance === 'Absent';
+        const waAssignmentVal = isAbsent ? '' : getWhatsAppAssignmentValue(existing);
+        const extraPtsVal = isAbsent ? 0 : getExtraPointsValue(existing);
+
         const mergedCustomData = {
           ...(existing?.custom_data ?? {}),
           attendance,
           [NOTES_FIELD_KEY]: getNotesValue(existing),
+          [WA_ASSIGNMENT_FIELD_KEY]: waAssignmentVal || null,
+          [EXTRA_POINTS_FIELD_KEY]: extraPtsVal,
         };
 
-        const payload = {
+        const basePayload = {
           session_report_id: reportId,
           student_id: student.id,
           quiz_score: isAbsent ? null : existing?.quiz_score ?? null,
@@ -900,17 +1082,34 @@ export function TeacherWorkspace() {
           custom_data: mergedCustomData,
         };
 
+        const extendedPayload = {
+          ...basePayload,
+          whatsapp_assignment: waAssignmentVal || null,
+          extra_points: extraPtsVal,
+        };
+
         if (existing?.id) {
           const { error } = await supabase
             .from('student_evaluations')
-            .update(payload)
+            .update(extendedPayload)
             .eq('id', existing.id);
-          if (error) throw error;
+          if (error) {
+            const { error: fallbackErr } = await supabase
+              .from('student_evaluations')
+              .update(basePayload)
+              .eq('id', existing.id);
+            if (fallbackErr) throw fallbackErr;
+          }
         } else {
           const { error } = await supabase
             .from('student_evaluations')
-            .insert(payload);
-          if (error) throw error;
+            .insert(extendedPayload);
+          if (error) {
+            const { error: fallbackErr } = await supabase
+              .from('student_evaluations')
+              .insert(basePayload);
+            if (fallbackErr) throw fallbackErr;
+          }
         }
       }
 
@@ -922,6 +1121,7 @@ export function TeacherWorkspace() {
       if (reportsErr) throw reportsErr;
       const updatedReports = (reportsData as ExtendedSessionReport[]) || [];
       setSessionReports(updatedReports);
+      await loadGroupCumulativeEvaluations(updatedReports);
       await fetchProfilesByIds(
         updatedReports
           .flatMap((r) => [r.updated_by, r.created_by, r.teacher_id])
@@ -933,11 +1133,11 @@ export function TeacherWorkspace() {
         .select('*')
         .eq('session_report_id', reportId);
       if (evalErr) throw evalErr;
-      setEvaluations((evalData as Evaluation[]) || []);
+      setEvaluations((evalData as ExtendedEvaluation[]) || []);
 
       await loadAuditLogs(reportId);
 
-      setSaveMsg({ type: 'success', text: 'Session report & course progress saved successfully.' });
+      setSaveMsg({ type: 'success', text: 'Session report, points & course progress saved.' });
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (err) {
       setSaveMsg({ type: 'error', text: extractErrorMessage(err, 'Failed to save') });
@@ -982,7 +1182,9 @@ export function TeacherWorkspace() {
         .eq('id', selectedReport.id);
       if (reportError) throw reportError;
 
-      setSessionReports(sessionReports.filter((report) => report.id !== selectedReport.id));
+      const remainingReports = sessionReports.filter((report) => report.id !== selectedReport.id);
+      setSessionReports(remainingReports);
+      await loadGroupCumulativeEvaluations(remainingReports);
       handleNewReport();
       setSaveMsg({ type: 'success', text: 'Session report deleted successfully.' });
       setTimeout(() => setSaveMsg(null), 3000);
@@ -996,11 +1198,13 @@ export function TeacherWorkspace() {
     }
   };
 
-  const getOrCreateEval = (studentId: string): Evaluation => {
+  const getOrCreateEval = (studentId: string): ExtendedEvaluation => {
     const evalRow = evaluations.find((e) => e.student_id === studentId);
     if (evalRow) {
       return {
         ...evalRow,
+        whatsapp_assignment: getWhatsAppAssignmentValue(evalRow),
+        extra_points: getExtraPointsValue(evalRow),
         custom_data: {
           ...(evalRow.custom_data ?? {}),
           attendance: getAttendanceStatus(evalRow),
@@ -1017,6 +1221,8 @@ export function TeacherWorkspace() {
       reading: null,
       homework: null,
       behavior: 'Committed',
+      whatsapp_assignment: '',
+      extra_points: 0,
       custom_data: { attendance: 'Present', [NOTES_FIELD_KEY]: '' },
       created_at: '',
     };
@@ -1029,7 +1235,7 @@ export function TeacherWorkspace() {
         evaluations.map((e) => (e.student_id === studentId ? { ...e, [field]: value } : e))
       );
     } else {
-      const newEval: Evaluation = {
+      const newEval: ExtendedEvaluation = {
         id: '',
         session_report_id: selectedReport?.id ?? '',
         student_id: studentId,
@@ -1038,6 +1244,8 @@ export function TeacherWorkspace() {
         reading: field === 'reading' ? (value as string | null) : null,
         homework: field === 'homework' ? (value as string | null) : null,
         behavior: field === 'behavior' ? String(value ?? 'Committed') : 'Committed',
+        whatsapp_assignment: '',
+        extra_points: 0,
         custom_data: { attendance: 'Present', [NOTES_FIELD_KEY]: '' },
         created_at: '',
       };
@@ -1051,6 +1259,7 @@ export function TeacherWorkspace() {
       ...(existing?.custom_data ?? {}),
       attendance: status,
       [NOTES_FIELD_KEY]: getNotesValue(existing),
+      [EXTRA_POINTS_FIELD_KEY]: status === 'Absent' ? 0 : getExtraPointsValue(existing),
     };
 
     if (existing) {
@@ -1066,6 +1275,8 @@ export function TeacherWorkspace() {
                       reading: null,
                       homework: null,
                       behavior: 'Committed',
+                      whatsapp_assignment: '',
+                      extra_points: 0,
                     }
                   : {}),
                 custom_data: nextCustom,
@@ -1085,7 +1296,97 @@ export function TeacherWorkspace() {
           reading: null,
           homework: null,
           behavior: 'Committed',
+          whatsapp_assignment: '',
+          extra_points: 0,
           custom_data: nextCustom,
+          created_at: '',
+        },
+      ]);
+    }
+  };
+
+  const updateWhatsAppAssignment = (
+    studentId: string,
+    val: WhatsAppAssignmentStatus | ''
+  ) => {
+    const existing = evaluations.find((e) => e.student_id === studentId);
+    if (existing) {
+      setEvaluations(
+        evaluations.map((e) =>
+          e.student_id === studentId
+            ? {
+                ...e,
+                whatsapp_assignment: val || null,
+                custom_data: {
+                  ...e.custom_data,
+                  [WA_ASSIGNMENT_FIELD_KEY]: val || null,
+                },
+              }
+            : e
+        )
+      );
+    } else {
+      setEvaluations([
+        ...evaluations,
+        {
+          id: '',
+          session_report_id: selectedReport?.id ?? '',
+          student_id: studentId,
+          quiz_score: null,
+          dictation: null,
+          reading: null,
+          homework: null,
+          behavior: 'Committed',
+          whatsapp_assignment: val || null,
+          extra_points: 0,
+          custom_data: {
+            attendance: 'Present',
+            [NOTES_FIELD_KEY]: '',
+            [WA_ASSIGNMENT_FIELD_KEY]: val || null,
+          },
+          created_at: '',
+        },
+      ]);
+    }
+  };
+
+  const updateExtraPoints = (studentId: string, nextExtra: number) => {
+    const cleanExtra = Math.trunc(nextExtra);
+    const existing = evaluations.find((e) => e.student_id === studentId);
+    if (existing) {
+      setEvaluations(
+        evaluations.map((e) =>
+          e.student_id === studentId
+            ? {
+                ...e,
+                extra_points: cleanExtra,
+                custom_data: {
+                  ...e.custom_data,
+                  [EXTRA_POINTS_FIELD_KEY]: cleanExtra,
+                },
+              }
+            : e
+        )
+      );
+    } else {
+      setEvaluations([
+        ...evaluations,
+        {
+          id: '',
+          session_report_id: selectedReport?.id ?? '',
+          student_id: studentId,
+          quiz_score: null,
+          dictation: null,
+          reading: null,
+          homework: null,
+          behavior: 'Committed',
+          whatsapp_assignment: '',
+          extra_points: cleanExtra,
+          custom_data: {
+            attendance: 'Present',
+            [NOTES_FIELD_KEY]: '',
+            [EXTRA_POINTS_FIELD_KEY]: cleanExtra,
+          },
           created_at: '',
         },
       ]);
@@ -1118,6 +1419,8 @@ export function TeacherWorkspace() {
           reading: null,
           homework: null,
           behavior: 'Committed',
+          whatsapp_assignment: '',
+          extra_points: 0,
           custom_data: { attendance: 'Present', [colId]: value },
           created_at: '',
         },
@@ -1364,6 +1667,38 @@ export function TeacherWorkspace() {
         if (homeworkAlertNames.length > 0) {
           sections.push(
             `*طلاب محتاجين يهتموا بعمل الواجب:*\n${formatBulletLines(homeworkAlertNames)}`
+          );
+        }
+      }
+    }
+
+    if (shareConfig.whatsappAssignment.enabled) {
+      if (shareConfig.whatsappAssignment.mode === 'all') {
+        const allWaLines = presentStudents
+          .map((s) => {
+            const ev = evaluations.find((e) => e.student_id === s.id);
+            const waVal = getWhatsAppAssignmentValue(ev);
+            if (!waVal) return null;
+            return `${s.name} (${waVal})`;
+          })
+          .filter((item): item is string => Boolean(item));
+
+        if (allWaLines.length > 0) {
+          sections.push(
+            `*واجب الواتساب (WhatsApp Assignment):*\n${formatBulletLines(allWaLines)}`
+          );
+        }
+      } else {
+        const notSentWaNames = presentStudents
+          .filter((s) => {
+            const ev = evaluations.find((e) => e.student_id === s.id);
+            return getWhatsAppAssignmentValue(ev) === 'Not Sent';
+          })
+          .map((s) => s.name);
+
+        if (notSentWaNames.length > 0) {
+          sections.push(
+            `*طلاب لم يرسلوا واجب الواتساب:*\n${formatBulletLines(notSentWaNames)}`
           );
         }
       }
@@ -1709,7 +2044,7 @@ ${followUpSection}
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Teacher Workspace</h1>
           <p className="text-slate-500 text-sm mt-1">
-            Record session reports, track courses &amp; pacing, and evaluate students
+            Record session reports, track courses &amp; pacing, and evaluate students with points
           </p>
         </div>
 
@@ -1984,6 +2319,11 @@ ${followUpSection}
                     className="w-16 px-2 py-1 rounded border border-slate-300 text-slate-800"
                   />
                 </label>
+
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  1 pt per completed item (Homework: Done Well only; Attendance excluded)
+                </span>
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
@@ -2021,12 +2361,14 @@ ${followUpSection}
             </div>
           </div>
 
-          <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden mb-6">
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-4 min-w-[170px]">Student</th>
+                    <th className="py-3 px-4 min-w-[185px] sticky left-0 z-30 bg-slate-50 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                      Student
+                    </th>
                     <th className="py-3 px-3 text-center min-w-[130px]">
                       <div>Attendance</div>
                       <ColumnShareControls
@@ -2052,6 +2394,15 @@ ${followUpSection}
                         onToggleEnabled={() => toggleBuiltinEnabled('homework')}
                         onToggleMode={() => toggleBuiltinMode('homework')}
                         label="Homework"
+                      />
+                    </th>
+                    <th className="py-3 px-3 text-center min-w-[155px]">
+                      <div>WhatsApp Assignment</div>
+                      <ColumnShareControls
+                        config={shareConfig.whatsappAssignment}
+                        onToggleEnabled={() => toggleBuiltinEnabled('whatsappAssignment')}
+                        onToggleMode={() => toggleBuiltinMode('whatsappAssignment')}
+                        label="WhatsApp Assignment"
                       />
                     </th>
                     <th className="py-3 px-3 text-center min-w-[145px]">
@@ -2111,13 +2462,19 @@ ${followUpSection}
                         />
                       </th>
                     ))}
+                    <th className="py-3 px-3 text-center min-w-[155px] bg-amber-50/70 text-amber-900">
+                      Extra Points
+                    </th>
+                    <th className="py-3 px-4 text-center min-w-[125px] bg-indigo-50/70 text-indigo-900">
+                      Session Points
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {students.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={8 + customColumns.length}
+                        colSpan={11 + customColumns.length}
                         className="py-10 text-center text-slate-400"
                       >
                         No students in this group yet. Click &ldquo;Add Student&rdquo; above.
@@ -2129,13 +2486,25 @@ ${followUpSection}
                       const attendance = getAttendanceStatus(ev);
                       const isAbsent = attendance === 'Absent';
                       const notesVal = getNotesValue(ev);
+                      const waAssignmentVal = getWhatsAppAssignmentValue(ev);
+                      const extraPts = getExtraPointsValue(ev);
+                      const taskPts = computeTaskPoints(ev, customColumns);
+                      const sessionTotalPts = taskPts + extraPts;
+
+                      const stickyCellBg = isAbsent
+                        ? 'bg-rose-50/95'
+                        : 'bg-white group-hover:bg-slate-50/95';
 
                       return (
                         <tr
                           key={st.id}
-                          className={isAbsent ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'}
+                          className={`group ${isAbsent ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'}`}
                         >
-                          <td className="py-2.5 px-4 font-medium text-slate-800">{st.name}</td>
+                          <td
+                            className={`py-2.5 px-4 font-medium text-slate-800 sticky left-0 z-20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] ${stickyCellBg}`}
+                          >
+                            {st.name}
+                          </td>
 
                           <td className="py-2.5 px-3 text-center">
                             <select
@@ -2184,6 +2553,27 @@ ${followUpSection}
                             >
                               <option value="">—</option>
                               {HOMEWORK_OPTIONS.map((opt) => (
+                                <option key={opt} value={opt}>
+                                  {opt}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-center">
+                            <select
+                              disabled={isAbsent}
+                              value={waAssignmentVal}
+                              onChange={(e) =>
+                                updateWhatsAppAssignment(
+                                  st.id,
+                                  e.target.value as WhatsAppAssignmentStatus | ''
+                                )
+                              }
+                              className="px-2 py-1.5 rounded border border-slate-300 text-xs bg-white disabled:bg-slate-100 disabled:text-slate-400"
+                            >
+                              <option value="">—</option>
+                              {WHATSAPP_ASSIGNMENT_OPTIONS.map((opt) => (
                                 <option key={opt} value={opt}>
                                   {opt}
                                 </option>
@@ -2286,6 +2676,48 @@ ${followUpSection}
                               </td>
                             );
                           })}
+
+                          <td className="py-2.5 px-3 text-center bg-amber-50/30">
+                            <div className="inline-flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                disabled={isAbsent}
+                                onClick={() => updateExtraPoints(st.id, extraPts - 1)}
+                                className="w-6 h-6 rounded border border-amber-300 bg-white text-amber-800 text-xs font-bold hover:bg-amber-100 disabled:opacity-40 cursor-pointer"
+                                title="Decrease extra points"
+                              >
+                                -
+                              </button>
+                              <input
+                                type="number"
+                                disabled={isAbsent}
+                                value={extraPts}
+                                onChange={(e) =>
+                                  updateExtraPoints(
+                                    st.id,
+                                    e.target.value === '' ? 0 : Number(e.target.value)
+                                  )
+                                }
+                                className="w-12 px-1 py-1 rounded border border-amber-300 bg-white text-center text-xs font-bold text-amber-900 disabled:bg-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={isAbsent}
+                                onClick={() => updateExtraPoints(st.id, extraPts + 1)}
+                                className="w-6 h-6 rounded border border-amber-300 bg-white text-amber-800 text-xs font-bold hover:bg-amber-100 disabled:opacity-40 cursor-pointer"
+                                title="Add +1 extra point"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </td>
+
+                          <td className="py-2.5 px-4 text-center bg-indigo-50/30">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
+                              <Award className="w-3.5 h-3.5 text-indigo-600" />
+                              {sessionTotalPts} pts
+                            </span>
+                          </td>
                         </tr>
                       );
                     })
@@ -2293,6 +2725,64 @@ ${followUpSection}
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5">
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Award className="w-5 h-5 text-amber-500" />
+                  Course Total Points Leaderboard
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Cumulative points across course sessions to evaluate overall student engagement at the end of the course
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-slate-500">
+                {students.length} Student(s)
+              </span>
+            </div>
+
+            {courseLeaderboard.length === 0 ? (
+              <p className="text-sm text-slate-400 text-center py-6">
+                No points recorded yet for this group.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                      <th className="py-2.5 px-4 w-16">#</th>
+                      <th className="py-2.5 px-4">Student</th>
+                      <th className="py-2.5 px-3 text-center">Present Sessions</th>
+                      <th className="py-2.5 px-3 text-center">Task Points</th>
+                      <th className="py-2.5 px-3 text-center">Extra Points</th>
+                      <th className="py-2.5 px-4 text-center">Course Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {courseLeaderboard.map((row, idx) => (
+                      <tr key={row.studentId} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 px-4 font-bold text-slate-500">{idx + 1}</td>
+                        <td className="py-2.5 px-4 font-semibold text-slate-800">{row.name}</td>
+                        <td className="py-2.5 px-3 text-center text-slate-600">{row.sessionsCount}</td>
+                        <td className="py-2.5 px-3 text-center font-medium text-slate-700">
+                          {row.taskPoints}
+                        </td>
+                        <td className="py-2.5 px-3 text-center font-semibold text-amber-700">
+                          {row.extraPoints > 0 ? `+${row.extraPoints}` : row.extraPoints}
+                        </td>
+                        <td className="py-2.5 px-4 text-center">
+                          <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-900 border border-emerald-200">
+                            {row.totalPoints} pts
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </>
       )}
