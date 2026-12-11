@@ -83,7 +83,7 @@ export function ManageGroups() {
   const [examsByGroup, setExamsByGroup] = useState<Record<string, Exam[]>>({});
   const [loading, setLoading] = useState(true);
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
-  const [collapsedTeachers, setCollapsedTeachers] = useState<Record<string, boolean>>({});
+  const [expandedTeachers, setExpandedTeachers] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [filterBranchId, setFilterBranchId] = useState<string>('all');
   const [filterSubjectId, setFilterSubjectId] = useState<string>('all');
@@ -201,7 +201,7 @@ export function ManageGroups() {
   };
 
   const toggleTeacherSection = (teacherKey: string) => {
-    setCollapsedTeachers((prev) => ({ ...prev, [teacherKey]: !prev[teacherKey] }));
+    setExpandedTeachers((prev) => ({ ...prev, [teacherKey]: !prev[teacherKey] }));
   };
 
   const teacherById = useMemo(() => {
@@ -875,7 +875,7 @@ export function ManageGroups() {
       ) : (
         <div className="space-y-5">
           {groupedByTeacher.map((section) => {
-            const isCollapsed = Boolean(collapsedTeachers[section.key]);
+            const isOpen = Boolean(expandedTeachers[section.key]);
             return (
               <div
                 key={section.key}
@@ -886,10 +886,10 @@ export function ManageGroups() {
                   className="flex items-center justify-between px-4 py-3 bg-slate-50 border-b border-slate-200 cursor-pointer hover:bg-slate-100/80 transition-colors"
                 >
                   <div className="flex items-center gap-2.5">
-                    {isCollapsed ? (
-                      <ChevronRight className="w-4 h-4 text-slate-500" />
-                    ) : (
+                    {isOpen ? (
                       <ChevronDown className="w-4 h-4 text-slate-500" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-slate-500" />
                     )}
                     <div
                       className={`w-8 h-8 rounded-lg flex items-center justify-center ${
@@ -916,7 +916,7 @@ export function ManageGroups() {
                   </div>
                 </div>
 
-                {!isCollapsed && (
+                {isOpen && (
                   <div className="divide-y divide-slate-100">
                     {section.groups.map((group) => {
                       const teacher = teachers.find((t) => t.id === group.teacher_id);
