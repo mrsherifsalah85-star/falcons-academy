@@ -19,6 +19,9 @@ import {
   EyeOff,
   CheckCircle2,
   AlertTriangle,
+  Printer,
+  BookOpen,
+  Layers,
 } from 'lucide-react';
 
 type BranchItem = {
@@ -48,6 +51,8 @@ type ExtendedEvaluation = Evaluation & {
   extra_points?: number | null;
 };
 
+type CourseFilter = 'all' | 'course1' | 'course2';
+
 type ChartMetricId =
   | 'quiz'
   | 'dictation'
@@ -58,11 +63,17 @@ type ChartMetricId =
   | 'points'
   | `custom_${string}`;
 
+type YAxisTickItem = {
+  value: number;
+  label: string;
+};
+
 type ChartMetricMeta = {
   id: ChartMetricId;
   label: string;
   subtitle: string;
   isPoints?: boolean;
+  ordinalTicks?: YAxisTickItem[];
 };
 
 type TrendDirection = 'up' | 'down' | 'steady' | 'none';
@@ -126,21 +137,39 @@ const CORE_METRICS: ChartMetricMeta[] = [
     id: 'homework',
     label: 'Homework',
     subtitle: 'Not Done (0%) · Careless (50%) · Done Well (100%)',
+    ordinalTicks: [
+      { value: 0, label: 'Not Done' },
+      { value: 50, label: 'Careless' },
+      { value: 100, label: 'Done Well' },
+    ],
   },
   {
     id: 'whatsappAssignment',
     label: 'WhatsApp Assignment',
     subtitle: 'Not Sent (0%) · Sent (100%)',
+    ordinalTicks: [
+      { value: 0, label: 'Not Sent' },
+      { value: 100, label: 'Sent' },
+    ],
   },
   {
     id: 'reading',
     label: 'Reading',
     subtitle: 'Needs Study More (0%) · Needs Practice (50%) · Good (100%)',
+    ordinalTicks: [
+      { value: 0, label: 'Needs Study' },
+      { value: 50, label: 'Practice' },
+      { value: 100, label: 'Good' },
+    ],
   },
   {
     id: 'behavior',
     label: 'Behavior',
     subtitle: 'Disruptive (0%) · Committed (100%)',
+    ordinalTicks: [
+      { value: 0, label: 'Disruptive' },
+      { value: 100, label: 'Committed' },
+    ],
   },
   {
     id: 'points',
@@ -257,6 +286,7 @@ export function StudentProgress() {
   const [selectedSubjectId, setSelectedSubjectId] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState('');
+  const [courseFilter, setCourseFilter] = useState<CourseFilter>('all');
   const [fromDate, setFromDate] = useState(defaultFromDate);
   const [toDate, setToDate] = useState(defaultToDate);
   const [parentMeetingMode, setParentMeetingMode] = useState(false);
@@ -283,6 +313,8 @@ export function StudentProgress() {
       pace: SessionReport['pace'];
       quizMax: number;
       dictMax: number;
+      c1: boolean;
+      c2: boolean;
       ev: Partial<ExtendedEvaluation>;
     }> = [
       {
@@ -292,6 +324,8 @@ export function StudentProgress() {
         pace: 'on_time',
         quizMax: 100,
         dictMax: 10,
+        c1: true,
+        c2: false,
         ev: {
           quiz_score: 62,
           dictation: 5,
@@ -310,6 +344,8 @@ export function StudentProgress() {
         pace: 'on_time',
         quizMax: 100,
         dictMax: 10,
+        c1: true,
+        c2: false,
         ev: {
           quiz_score: 74,
           dictation: 7,
@@ -328,6 +364,8 @@ export function StudentProgress() {
         pace: 'delayed',
         quizMax: 100,
         dictMax: 10,
+        c1: true,
+        c2: false,
         ev: {
           quiz_score: null,
           dictation: null,
@@ -346,6 +384,8 @@ export function StudentProgress() {
         pace: 'on_time',
         quizMax: 100,
         dictMax: 10,
+        c1: true,
+        c2: true,
         ev: {
           quiz_score: 85,
           dictation: 8,
@@ -364,6 +404,8 @@ export function StudentProgress() {
         pace: 'faster',
         quizMax: 100,
         dictMax: 10,
+        c1: false,
+        c2: true,
         ev: {
           quiz_score: 91,
           dictation: 9,
@@ -382,6 +424,8 @@ export function StudentProgress() {
         pace: 'faster',
         quizMax: 100,
         dictMax: 10,
+        c1: false,
+        c2: true,
         ev: {
           quiz_score: 96,
           dictation: 10,
@@ -417,6 +461,8 @@ export function StudentProgress() {
         report_date: row.date,
         quiz_max_score: row.quizMax,
         dictation_max_score: row.dictMax,
+        course1_active: row.c1,
+        course2_active: row.c2,
         created_at: `${row.date}T12:00:00Z`,
       },
     }));
@@ -589,16 +635,19 @@ export function StudentProgress() {
   const filteredEvaluations = useMemo(() => {
     return sourceEvaluations
       .filter((ev) => {
-        const d = ev.session_report?.report_date;
+        const sr = ev.session_report;
+        const d = sr?.report_date;
         if (!d) return false;
         if (fromDate && d < fromDate) return false;
         if (toDate && d > toDate) return false;
+        if (courseFilter === 'course1' && !sr?.course1_active) return false;
+        if (courseFilter === 'course2' && !sr?.course2_active) return false;
         return true;
       })
       .sort((a, b) =>
         (a.session_report?.report_date ?? '').localeCompare(b.session_report?.report_date ?? '')
       );
-  }, [sourceEvaluations, fromDate, toDate]);
+  }, [sourceEvaluations, fromDate, toDate, courseFilter]);
 
   const allMetricMetas = useMemo<ChartMetricMeta[]>(() => {
     const dynamicCustom: ChartMetricMeta[] = customColumns.map((col) => ({
@@ -813,6 +862,43 @@ export function StudentProgress() {
         ? [...scoredAreas].sort((a, b) => (a.avgPercent ?? 0) - (b.avgPercent ?? 0))[0]
         : null;
 
+    const takeaways: string[] = [];
+    const hwBundle = chartBundles.find((b) => b.meta.id === 'homework');
+    const waBundle = chartBundles.find((b) => b.meta.id === 'whatsappAssignment');
+    const behBundle = chartBundles.find((b) => b.meta.id === 'behavior');
+    const quizBundle = chartBundles.find((b) => b.meta.id === 'quiz');
+
+    if (absentCount > 0) {
+      takeaways.push(
+        `الطالب غاب في ${absentCount} سيشن من أصل ${totalSessions} خلال الفترة المحددة.`
+      );
+    }
+    if (hwBundle?.avgPercent !== null && hwBundle.avgPercent < 70) {
+      takeaways.push(
+        `الواجب (Homework) متوسطه ${hwBundle.avgPercent}% — يحتاج متابعة مستمرة لعدم الاكتفاء بحل سريع أو ناقص.`
+      );
+    }
+    if (waBundle?.avgPercent !== null && waBundle.avgPercent < 70) {
+      takeaways.push(
+        `واجب الواتساب (WhatsApp Assignment) متوسطه ${waBundle.avgPercent}% — مهم الالتزام بإرساله في موعده.`
+      );
+    }
+    if (behBundle?.avgPercent !== null && behBundle.avgPercent < 80) {
+      takeaways.push(
+        `السلوك داخل السيشن يحتاج تركيزًا أكبر للحفاظ على الانضباط والهدوء.`
+      );
+    }
+    if (quizBundle?.avgPercent !== null && quizBundle.avgPercent >= 85) {
+      takeaways.push(
+        `مستوى الكويزات متميز (متوسط ${quizBundle.avgPercent}%) مما يدل على استيعاب جيد للمحتوى.`
+      );
+    }
+    if (takeaways.length === 0 && totalSessions > 0) {
+      takeaways.push(
+        `أداء متوازن ومستقر خلال الفترة المختارة مع التزام عام في المتابعة والسيشنات.`
+      );
+    }
+
     return {
       totalSessions,
       presentCount,
@@ -821,6 +907,7 @@ export function StudentProgress() {
       totalPeriodPoints,
       strongest,
       weakest,
+      takeaways,
     };
   }, [filteredEvaluations, chartBundles]);
 
@@ -846,7 +933,7 @@ export function StudentProgress() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap print:hidden">
           <button
             type="button"
             onClick={() => {
@@ -855,6 +942,7 @@ export function StudentProgress() {
                 if (next) {
                   setFromDate('2026-12-01');
                   setToDate('2026-12-31');
+                  setCourseFilter('all');
                 }
                 return next;
               });
@@ -870,29 +958,40 @@ export function StudentProgress() {
           </button>
 
           {hasActiveStudentOrDemo && (
-            <button
-              type="button"
-              onClick={() => setParentMeetingMode((prev) => !prev)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              {parentMeetingMode ? (
-                <>
-                  <Eye className="w-4 h-4 text-emerald-600" />
-                  <span>Show Filters</span>
-                </>
-              ) : (
-                <>
-                  <EyeOff className="w-4 h-4 text-slate-500" />
-                  <span>Parent Meeting View</span>
-                </>
-              )}
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setParentMeetingMode((prev) => !prev)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                {parentMeetingMode ? (
+                  <>
+                    <Eye className="w-4 h-4 text-emerald-600" />
+                    <span>Show Filters</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-4 h-4 text-slate-500" />
+                    <span>Parent Meeting View</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print Report</span>
+              </button>
+            </>
           )}
         </div>
       </div>
 
       {!parentMeetingMode && (
-        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6 space-y-4">
+        <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6 space-y-4 print:hidden">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-500 mb-1">Branch</label>
@@ -1009,6 +1108,19 @@ export function StudentProgress() {
                   className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-800 bg-white"
                 />
               </label>
+
+              <div className="flex items-center gap-1.5 text-xs text-slate-600">
+                <Layers className="w-3.5 h-3.5 text-slate-400" />
+                <select
+                  value={courseFilter}
+                  onChange={(e) => setCourseFilter(e.target.value as CourseFilter)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-800 bg-white"
+                >
+                  <option value="all">All Courses</option>
+                  <option value="course1">Course 1 Only</option>
+                  <option value="course2">Course 2 Only</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1057,13 +1169,14 @@ export function StudentProgress() {
       ) : filteredEvaluations.length === 0 ? (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-12 text-center">
           <Info className="w-12 h-12 mx-auto mb-3 text-slate-300" />
-          <p className="font-medium text-slate-700">No sessions in selected date range</p>
+          <p className="font-medium text-slate-700">No sessions match the selected filters</p>
           <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
-            Try widening the From / To dates or click &ldquo;All Sessions&rdquo; to inspect the student&apos;s full history.
+            Try widening the From / To dates, switching the course filter, or clicking &ldquo;All Sessions&rdquo;.
           </p>
         </div>
       ) : (
         <div className="space-y-6">
+          {/* Student Header, Meeting Highlights & Takeaways */}
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -1123,8 +1236,22 @@ export function StudentProgress() {
                 </p>
               </div>
             </div>
+
+            {meetingHighlights.takeaways.length > 0 && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200/90 p-3.5">
+                <p className="text-xs font-bold text-slate-700 mb-1.5">
+                  Parent Meeting Key Takeaways:
+                </p>
+                <ul className="space-y-1 text-xs text-slate-600 list-disc list-inside">
+                  {meetingHighlights.takeaways.map((note, idx) => (
+                    <li key={idx}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
 
+          {/* Separate Chart Card for Each Column */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {chartBundles.map((bundle) => {
               const trendBadgeClass =
@@ -1137,7 +1264,7 @@ export function StudentProgress() {
               return (
                 <div
                   key={bundle.meta.id}
-                  className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col justify-between"
+                  className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 flex flex-col justify-between break-inside-avoid"
                 >
                   <div className="flex items-start justify-between gap-2 mb-2">
                     <div>
@@ -1179,6 +1306,85 @@ export function StudentProgress() {
               );
             })}
           </div>
+
+          {/* Session-by-Session Breakdown Table for Meeting Reference */}
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 break-inside-avoid">
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 mb-3">
+              <BookOpen className="w-4 h-4 text-emerald-600" />
+              Sessions Breakdown ({filteredEvaluations.length})
+            </h3>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="py-2.5 px-3">Date</th>
+                    <th className="py-2.5 px-3">Attendance</th>
+                    <th className="py-2.5 px-3">Topic</th>
+                    <th className="py-2.5 px-3 text-center">Quiz</th>
+                    <th className="py-2.5 px-3 text-center">Dictation</th>
+                    <th className="py-2.5 px-3 text-center">Homework</th>
+                    <th className="py-2.5 px-3 text-center">WA Task</th>
+                    <th className="py-2.5 px-3 text-center">Behavior</th>
+                    <th className="py-2.5 px-3 text-center">Points</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredEvaluations.map((ev) => {
+                    const sr = ev.session_report;
+                    const absent = getIsAbsent(ev);
+                    const pts = computeSessionPointsForEval(ev, sr ?? undefined, customColumns);
+                    return (
+                      <tr key={ev.id} className={absent ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'}>
+                        <td className="py-2 px-3 font-semibold text-slate-800 whitespace-nowrap">
+                          {sr?.report_date || '—'}
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          {absent ? (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold">
+                              Absent
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-semibold">
+                              Present
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-slate-700 max-w-[220px] truncate">
+                          {sr?.content || '—'}
+                        </td>
+                        <td className="py-2 px-3 text-center text-slate-700">
+                          {absent
+                            ? '—'
+                            : ev.quiz_score !== null && ev.quiz_score !== undefined
+                            ? `${ev.quiz_score}/${sr?.quiz_max_score ?? 100}`
+                            : '—'}
+                        </td>
+                        <td className="py-2 px-3 text-center text-slate-700">
+                          {absent
+                            ? '—'
+                            : ev.dictation !== null && ev.dictation !== undefined
+                            ? `${ev.dictation}/${sr?.dictation_max_score ?? 10}`
+                            : '—'}
+                        </td>
+                        <td className="py-2 px-3 text-center text-slate-700">
+                          {absent ? '—' : ev.homework || '—'}
+                        </td>
+                        <td className="py-2 px-3 text-center text-slate-700">
+                          {absent ? '—' : getWhatsAppAssignment(ev) || '—'}
+                        </td>
+                        <td className="py-2 px-3 text-center text-slate-700">
+                          {absent ? '—' : ev.behavior || 'Committed'}
+                        </td>
+                        <td className="py-2 px-3 text-center font-bold text-indigo-700">
+                          {pts} pts
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
     </div>
@@ -1196,10 +1402,16 @@ function SingleMetricChart({
 }) {
   const { meta, points } = bundle;
   const isPoints = Boolean(meta.isPoints);
+  const hasOrdinalTicks = Boolean(meta.ordinalTicks && meta.ordinalTicks.length > 0);
 
   const width = 560;
   const height = 210;
-  const padding = { top: 16, right: 16, bottom: 34, left: 40 };
+  const padding = {
+    top: 16,
+    right: 16,
+    bottom: 34,
+    left: hasOrdinalTicks ? 78 : 40,
+  };
   const innerW = width - padding.left - padding.right;
   const innerH = height - padding.top - padding.bottom;
 
@@ -1229,7 +1441,12 @@ function SingleMetricChart({
     return d;
   }, [points, hasAny, maxScale]);
 
-  const yTicks = isPoints ? [0, Math.round(maxScale / 2), maxScale] : [0, 50, 75, 100];
+  const yTicks: YAxisTickItem[] = hasOrdinalTicks
+    ? meta.ordinalTicks!
+    : isPoints
+    ? [0, Math.round(maxScale / 2), maxScale].map((n) => ({ value: n, label: String(n) }))
+    : [0, 50, 75, 100].map((n) => ({ value: n, label: String(n) }));
+
   const gradientId = `grad-${meta.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
   return (
@@ -1247,9 +1464,9 @@ function SingleMetricChart({
         </defs>
 
         {yTicks.map((tick, idx) => {
-          const y = yFor(tick);
+          const y = yFor(tick.value);
           return (
-            <g key={`${tick}-${idx}`}>
+            <g key={`${tick.value}-${idx}`}>
               <line
                 x1={padding.left}
                 y1={y}
@@ -1262,16 +1479,16 @@ function SingleMetricChart({
                 x={padding.left - 8}
                 y={y + 3.5}
                 textAnchor="end"
-                className="fill-slate-400"
-                style={{ fontSize: 10 }}
+                className="fill-slate-500 font-medium"
+                style={{ fontSize: 9.5 }}
               >
-                {tick}
+                {tick.label}
               </text>
             </g>
           );
         })}
 
-        {!isPoints && (
+        {!isPoints && !hasOrdinalTicks && (
           <line
             x1={padding.left}
             y1={yFor(75)}
