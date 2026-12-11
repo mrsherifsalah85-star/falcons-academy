@@ -72,7 +72,7 @@ type SeriesPoint = {
   date: string;
   label: string;
   isAbsent: boolean;
-  value: number | null; // 0..100 scale for charts, or raw points when isPoints
+  value: number | null;
   displayValue: string;
   notes: string;
   pace: string;
@@ -260,6 +260,7 @@ export function StudentProgress() {
   const [fromDate, setFromDate] = useState(defaultFromDate);
   const [toDate, setToDate] = useState(defaultToDate);
   const [parentMeetingMode, setParentMeetingMode] = useState(false);
+  const [useDemoData, setUseDemoData] = useState(false);
 
   const [rawEvaluations, setRawEvaluations] = useState<
     Array<ExtendedEvaluation & { session_report?: ExtendedSessionReport | null }>
@@ -271,6 +272,155 @@ export function StudentProgress() {
     y: number;
     point: SeriesPoint;
   } | null>(null);
+
+  const demoEvaluations = useMemo<
+    Array<ExtendedEvaluation & { session_report?: ExtendedSessionReport | null }>
+  >(() => {
+    const sampleRows: Array<{
+      id: string;
+      date: string;
+      content: string;
+      pace: SessionReport['pace'];
+      quizMax: number;
+      dictMax: number;
+      ev: Partial<ExtendedEvaluation>;
+    }> = [
+      {
+        id: 'demo-s1',
+        date: '2026-12-01',
+        content: 'Session 1: Diagnostic & Foundations',
+        pace: 'on_time',
+        quizMax: 100,
+        dictMax: 10,
+        ev: {
+          quiz_score: 62,
+          dictation: 5,
+          homework: 'Not Done',
+          whatsapp_assignment: 'Not Sent',
+          reading: 'Needs Study More',
+          behavior: 'Disruptive',
+          extra_points: 0,
+          custom_data: { attendance: 'Present' },
+        },
+      },
+      {
+        id: 'demo-s2',
+        date: '2026-12-03',
+        content: 'Session 2: Guided Exercises',
+        pace: 'on_time',
+        quizMax: 100,
+        dictMax: 10,
+        ev: {
+          quiz_score: 74,
+          dictation: 7,
+          homework: 'Careless',
+          whatsapp_assignment: 'Not Sent',
+          reading: 'Needs Practice',
+          behavior: 'Committed',
+          extra_points: 1,
+          custom_data: { attendance: 'Present' },
+        },
+      },
+      {
+        id: 'demo-s3',
+        date: '2026-12-05',
+        content: 'Session 3: Student Absent',
+        pace: 'delayed',
+        quizMax: 100,
+        dictMax: 10,
+        ev: {
+          quiz_score: null,
+          dictation: null,
+          homework: null,
+          whatsapp_assignment: '',
+          reading: null,
+          behavior: 'Committed',
+          extra_points: 0,
+          custom_data: { attendance: 'Absent' },
+        },
+      },
+      {
+        id: 'demo-s4',
+        date: '2026-12-07',
+        content: 'Session 4: Homework & WA Turnaround',
+        pace: 'on_time',
+        quizMax: 100,
+        dictMax: 10,
+        ev: {
+          quiz_score: 85,
+          dictation: 8,
+          homework: 'Done Well',
+          whatsapp_assignment: 'Sent',
+          reading: 'Needs Practice',
+          behavior: 'Committed',
+          extra_points: 2,
+          custom_data: { attendance: 'Present' },
+        },
+      },
+      {
+        id: 'demo-s5',
+        date: '2026-12-09',
+        content: 'Session 5: High Accuracy',
+        pace: 'faster',
+        quizMax: 100,
+        dictMax: 10,
+        ev: {
+          quiz_score: 91,
+          dictation: 9,
+          homework: 'Done Well',
+          whatsapp_assignment: 'Sent',
+          reading: 'Good',
+          behavior: 'Committed',
+          extra_points: 2,
+          custom_data: { attendance: 'Present' },
+        },
+      },
+      {
+        id: 'demo-s6',
+        date: '2026-12-11',
+        content: 'Session 6: Excellent Performance',
+        pace: 'faster',
+        quizMax: 100,
+        dictMax: 10,
+        ev: {
+          quiz_score: 96,
+          dictation: 10,
+          homework: 'Done Well',
+          whatsapp_assignment: 'Sent',
+          reading: 'Good',
+          behavior: 'Committed',
+          extra_points: 3,
+          custom_data: { attendance: 'Present' },
+        },
+      },
+    ];
+
+    return sampleRows.map((row) => ({
+      id: row.id,
+      session_report_id: row.id,
+      student_id: 'demo-student-1',
+      quiz_score: row.ev.quiz_score ?? null,
+      dictation: row.ev.dictation ?? null,
+      reading: row.ev.reading ?? null,
+      homework: row.ev.homework ?? null,
+      behavior: row.ev.behavior ?? 'Committed',
+      whatsapp_assignment: row.ev.whatsapp_assignment ?? '',
+      extra_points: row.ev.extra_points ?? 0,
+      custom_data: row.ev.custom_data ?? { attendance: 'Present' },
+      created_at: `${row.date}T12:00:00Z`,
+      session_report: {
+        id: row.id,
+        group_id: 'demo-group-1',
+        teacher_id: 'demo-teacher-1',
+        content: row.content,
+        pace: row.pace,
+        report_date: row.date,
+        quiz_max_score: row.quizMax,
+        dictation_max_score: row.dictMax,
+        created_at: `${row.date}T12:00:00Z`,
+      },
+    }));
+  }, []);
 
   const isSuperAdmin = profile?.role === 'super_admin';
   const isTeacher = profile?.role === 'teacher';
@@ -434,8 +584,10 @@ export function StudentProgress() {
     }
   };
 
+  const sourceEvaluations = useDemoData ? demoEvaluations : rawEvaluations;
+
   const filteredEvaluations = useMemo(() => {
-    return rawEvaluations
+    return sourceEvaluations
       .filter((ev) => {
         const d = ev.session_report?.report_date;
         if (!d) return false;
@@ -446,7 +598,7 @@ export function StudentProgress() {
       .sort((a, b) =>
         (a.session_report?.report_date ?? '').localeCompare(b.session_report?.report_date ?? '')
       );
-  }, [rawEvaluations, fromDate, toDate]);
+  }, [sourceEvaluations, fromDate, toDate]);
 
   const allMetricMetas = useMemo<ChartMetricMeta[]>(() => {
     const dynamicCustom: ChartMetricMeta[] = customColumns.map((col) => ({
@@ -562,7 +714,6 @@ export function StudentProgress() {
           };
         }
 
-        // Custom column
         const colId = meta.id.replace(/^custom_/, '');
         const colDef = customColumns.find((c) => c.id === colId);
         const rawVal = ev.custom_data?.[colId];
@@ -673,10 +824,12 @@ export function StudentProgress() {
     };
   }, [filteredEvaluations, chartBundles]);
 
-  const selectedStudent = useMemo(
-    () => students.find((s) => s.id === selectedStudentId) || null,
-    [students, selectedStudentId]
-  );
+  const activeStudentName = useMemo(() => {
+    if (useDemoData) return 'Youssef Hassan (Sample Data)';
+    return students.find((s) => s.id === selectedStudentId)?.name ?? 'Student';
+  }, [useDemoData, students, selectedStudentId]);
+
+  const hasActiveStudentOrDemo = Boolean(selectedStudentId || useDemoData);
 
   return (
     <div className="p-4 lg:p-6 max-w-6xl mx-auto">
@@ -693,28 +846,51 @@ export function StudentProgress() {
           </p>
         </div>
 
-        {selectedStudentId && (
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={() => setParentMeetingMode((prev) => !prev)}
-            className="self-start sm:self-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            onClick={() => {
+              setUseDemoData((prev) => {
+                const next = !prev;
+                if (next) {
+                  setFromDate('2026-12-01');
+                  setToDate('2026-12-31');
+                }
+                return next;
+              });
+            }}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border text-xs font-bold cursor-pointer transition-all ${
+              useDemoData
+                ? 'bg-amber-100 text-amber-900 border-amber-300 shadow-xs'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
           >
-            {parentMeetingMode ? (
-              <>
-                <Eye className="w-4 h-4 text-emerald-600" />
-                <span>Show Filters</span>
-              </>
-            ) : (
-              <>
-                <EyeOff className="w-4 h-4 text-slate-500" />
-                <span>Parent Meeting View</span>
-              </>
-            )}
+            <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+            <span>{useDemoData ? 'Exit Sample Data' : 'Try Sample Data'}</span>
           </button>
-        )}
+
+          {hasActiveStudentOrDemo && (
+            <button
+              type="button"
+              onClick={() => setParentMeetingMode((prev) => !prev)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              {parentMeetingMode ? (
+                <>
+                  <Eye className="w-4 h-4 text-emerald-600" />
+                  <span>Show Filters</span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="w-4 h-4 text-slate-500" />
+                  <span>Parent Meeting View</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Filters: Branch -> Subject -> Group -> Student + Date Range */}
       {!parentMeetingMode && (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-4 mb-6 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -790,7 +966,10 @@ export function StudentProgress() {
               <div className="relative">
                 <select
                   value={selectedStudentId}
-                  onChange={(e) => setSelectedStudentId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedStudentId(e.target.value);
+                    if (e.target.value) setUseDemoData(false);
+                  }}
                   disabled={!selectedGroupId || students.length === 0}
                   className="w-full appearance-none px-3 py-2.5 pr-9 rounded-lg border border-slate-300 text-sm font-medium text-slate-800 bg-white focus:border-emerald-500 outline-none disabled:bg-slate-50 disabled:text-slate-400"
                 >
@@ -859,20 +1038,19 @@ export function StudentProgress() {
         </div>
       )}
 
-      {/* Main Content */}
-      {loading ? (
+      {loading && !useDemoData ? (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-16 flex items-center justify-center">
           <Loader2 className="w-6 h-6 text-emerald-600 animate-spin" />
         </div>
-      ) : !selectedStudentId ? (
+      ) : !hasActiveStudentOrDemo ? (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-12 text-center">
           <LineChartIcon className="w-12 h-12 mx-auto mb-3 text-slate-300" />
           <p className="font-medium text-slate-700">No student selected</p>
           <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
-            Pick a branch, subject, group, and student above to view separate progress charts for each column during your chosen date range.
+            Select a student above, or click <strong>Try Sample Data</strong> to preview all column charts right now.
           </p>
         </div>
-      ) : loadingSeries ? (
+      ) : loadingSeries && !useDemoData ? (
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-16 flex items-center justify-center">
           <Loader2 className="w-6 h-6 text-emerald-600 animate-spin" />
         </div>
@@ -886,13 +1064,10 @@ export function StudentProgress() {
         </div>
       ) : (
         <div className="space-y-6">
-          {/* Student Header & Parent Meeting Summary */}
           <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  {selectedStudent?.name ?? 'Student'}
-                </h2>
+                <h2 className="text-lg font-bold text-slate-900">{activeStudentName}</h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Period: {fromDate || 'Beginning'} → {toDate || 'Latest'} ·{' '}
                   {meetingHighlights.totalSessions} session(s) ({meetingHighlights.presentCount}{' '}
@@ -950,7 +1125,6 @@ export function StudentProgress() {
             </div>
           </div>
 
-          {/* Separate Chart Card for Each Column */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {chartBundles.map((bundle) => {
               const trendBadgeClass =
@@ -1055,10 +1229,7 @@ function SingleMetricChart({
     return d;
   }, [points, hasAny, maxScale]);
 
-  const yTicks = isPoints
-    ? [0, Math.round(maxScale / 2), maxScale]
-    : [0, 50, 75, 100];
-
+  const yTicks = isPoints ? [0, Math.round(maxScale / 2), maxScale] : [0, 50, 75, 100];
   const gradientId = `grad-${meta.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
   return (
