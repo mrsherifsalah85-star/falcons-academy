@@ -1302,3 +1302,7 @@ export function ManageStaff() {
             </div>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
