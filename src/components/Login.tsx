@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { KeyRound, Loader2, LogIn, ShieldAlert, UserPlus } from 'lucide-react';
 
-const NOT_AUTHORIZED_MSG = 'This email is not authorized. Please contact the academy administrator.';
+const NOT_AUTHORIZED_MSG =
+  'This email is not authorized. Please contact the academy administrator.';
 
 type Mode = 'signin' | 'setup';
 
@@ -21,8 +22,10 @@ export function Login() {
     setConfirmPassword('');
   };
 
-  const checkAuthorized = async (): Promise<boolean> => {
-    const { data, error } = await supabase.rpc('is_email_authorized', { check_email: email.trim() });
+  const checkAuthorized = async (trimmedEmail: string): Promise<boolean> => {
+    const { data, error } = await supabase.rpc('is_email_authorized', {
+      check_email: trimmedEmail,
+    });
     if (error) {
       setError('Could not verify this email. Please try again.');
       return false;
@@ -53,35 +56,75 @@ export function Login() {
           password,
         });
         if (signInError) {
-          setError(signInError.message === 'Invalid login credentials'
-            ? 'Incorrect email or password.'
-            : signInError.message);
+          setError(
+            signInError.message === 'Invalid login credentials'
+              ? 'Incorrect email or password.'
+              : signInError.message
+          );
           return;
         }
       } else {
-        if (!(await checkAuthorized())) return;
+        if (!(await checkAuthorized(trimmedEmail))) return;
 
-        // First-time setup: set the chosen password on the pre-provisioned account
-        // and immediately sign the user in.
-        const { error: setupError } = await supabase.rpc('setup_first_time_password', {
+        const { error: prepError } = await supabase.rpc('prepare_first_time_setup', {
           user_email: trimmedEmail,
-          new_password: password,
         });
 
-        if (setupError) {
-          setError(setupError.message);
+        if (prepError) {
+          setError(prepError.message);
           return;
         }
 
-        const { error: signInError } = await supabase.auth.signInWithPassword({
+        const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
           email: trimmedEmail,
           password,
+          options: {
+            data: {
+              display_name: trimmedEmail.split('@')[0],
+            },
+          },
         });
 
-        if (signInError) {
-          setError(signInError.message === 'Invalid login credentials'
-            ? 'Incorrect email or password.'
-            : signInError.message);
+        if (signUpError) {
+          // إذا كان الحساب موجودًا مسبقًا في auth.users بسبب trigger قديم
+          if (signUpError.message.toLowerCase().includes('already registered')) {
+            const { error: existingSignInError } = await supabase.auth.signInWithPassword({
+              email: trimmedEmail,
+              password,
+            });
+
+            if (existingSignInError) {
+              setError(
+                'This account already exists in Auth without this password. Please reset/remove the pre-provisioned auth user or use Sign In.'
+              );
+              return;
+            }
+          } else {
+            setError(signUpError.message);
+            return;
+          }
+        } else if (!signUpData.session) {
+          const { error: signInAfterSignUpError } = await supabase.auth.signInWithPassword({
+            email: trimmedEmail,
+            password,
+          });
+
+          if (signInAfterSignUpError) {
+            setError(
+              signInAfterSignUpError.message === 'Invalid login credentials'
+                ? 'Account created. Please check your email confirmation or contact the administrator.'
+                : signInAfterSignUpError.message
+            );
+            return;
+          }
+        }
+
+        const { error: completeError } = await supabase.rpc('complete_first_time_setup', {
+          user_email: trimmedEmail,
+        });
+
+        if (completeError) {
+          setError(completeError.message);
           return;
         }
       }
@@ -97,7 +140,11 @@ export function Login() {
       <div className="w-full max-w-md">
         <div className="text-center mb-8">
           <div className="inline-flex items-center justify-center w-28 h-28 rounded-2xl bg-white mb-4 shadow-lg shadow-black/20 overflow-hidden">
-            <img src="/IMG-20261116-WA0043.jpg" alt="Falcons Academy logo" className="w-full h-full object-cover" />
+            <img
+              src="/IMG-20261116-WA0043.jpg"
+              alt="Falcons Academy logo"
+              className="w-full h-full object-cover"
+            />
           </div>
           <h1 className="text-2xl font-bold text-white">Falcons Academy</h1>
           <p className="text-slate-400 mt-2">Management System</p>
@@ -139,6 +186,7 @@ export function Login() {
                 placeholder="you@academy.com"
               />
             </div>
+
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
                 {mode === 'setup' ? 'Create Password' : 'Password'}
@@ -153,9 +201,12 @@ export function Login() {
                 placeholder="••••••••"
               />
             </div>
+
             {mode === 'setup' && (
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Confirm Password</label>
+                <label className="block text-sm font-medium text-slate-700 mb-1">
+                  Confirm Password
+                </label>
                 <input
                   type="password"
                   required
@@ -180,7 +231,13 @@ export function Login() {
               disabled={loading}
               className="w-full py-2.5 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition-all disabled:opacity-60 flex items-center justify-center gap-2 shadow-lg shadow-blue-600/20"
             >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : mode === 'signin' ? <LogIn className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+              {loading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : mode === 'signin' ? (
+                <LogIn className="w-4 h-4" />
+              ) : (
+                <UserPlus className="w-4 h-4" />
+              )}
               {mode === 'signin' ? 'Sign In' : 'Set My Password'}
             </button>
           </form>
