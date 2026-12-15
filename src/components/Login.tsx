@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { KeyRound, Loader2, LogIn, ShieldAlert, UserPlus } from 'lucide-react';
+import { KeyRound, Loader2, LogIn, MailCheck, ShieldAlert, UserPlus } from 'lucide-react';
 
 const NOT_AUTHORIZED_MSG =
   'This email is not authorized. Please contact the academy administrator.';
@@ -13,20 +13,23 @@ export function Login() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const switchMode = (next: Mode) => {
     setMode(next);
     setError('');
+    setInfoMsg('');
     setPassword('');
     setConfirmPassword('');
   };
 
   const checkAuthorized = async (trimmedEmail: string): Promise<boolean> => {
-    const { data, error } = await supabase.rpc('is_email_authorized', {
+    const { data, error: rpcError } = await supabase.rpc('is_email_authorized', {
       check_email: trimmedEmail,
     });
-    if (error) {
+    if (rpcError) {
       setError('Could not verify this email. Please try again.');
       return false;
     }
@@ -37,9 +40,39 @@ export function Login() {
     return true;
   };
 
+  const handleResetPassword = async () => {
+    setError('');
+    setInfoMsg('');
+    const trimmedEmail = email.trim().toLowerCase();
+
+    if (!trimmedEmail) {
+      setError('Please enter your email address first.');
+      return;
+    }
+
+    setResetting(true);
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+        redirectTo: window.location.origin,
+      });
+
+      if (resetError) {
+        setError(resetError.message);
+        return;
+      }
+
+      setInfoMsg('Password reset link sent to your email. Please check your inbox.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to send reset email');
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfoMsg('');
 
     const trimmedEmail = email.trim().toLowerCase();
 
@@ -64,16 +97,8 @@ export function Login() {
           return;
         }
       } else {
-        if (!(await checkAuthorized(trimmedEmail))) return;
-
-        const { error: prepError } = await supabase.rpc('prepare_first_time_setup', {
-          user_email: trimmedEmail,
-        });
-
-        if (prepError) {
-          setError(prepError.message);
-          return;
-        }
+        const isAuth = await checkAuthorized(trimmedEmail);
+        if (!isAuth) return;
 
         const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
           email: trimmedEmail,
@@ -86,8 +111,11 @@ export function Login() {
         });
 
         if (signUpError) {
-          // إذا كان الحساب موجودًا مسبقًا في auth.users بسبب trigger قديم
-          if (signUpError.message.toLowerCase().includes('already registered')) {
+          const alreadyRegistered =
+            signUpError.message.toLowerCase().includes('already registered') ||
+            signUpError.message.toLowerCase().includes('already exists');
+
+          if (alreadyRegistered) {
             const { error: existingSignInError } = await supabase.auth.signInWithPassword({
               email: trimmedEmail,
               password,
@@ -95,7 +123,7 @@ export function Login() {
 
             if (existingSignInError) {
               setError(
-                'This account already exists in Auth without this password. Please reset/remove the pre-provisioned auth user or use Sign In.'
+                'An account with this email already exists. Use Sign In or click "Send Reset Link" below to set a new password.'
               );
               return;
             }
@@ -110,26 +138,15 @@ export function Login() {
           });
 
           if (signInAfterSignUpError) {
-            setError(
-              signInAfterSignUpError.message === 'Invalid login credentials'
-                ? 'Account created. Please check your email confirmation or contact the administrator.'
-                : signInAfterSignUpError.message
+            setInfoMsg(
+              'Account created! Please check your email to confirm your account, then sign in.'
             );
             return;
           }
         }
-
-        const { error: completeError } = await supabase.rpc('complete_first_time_setup', {
-          user_email: trimmedEmail,
-        });
-
-        if (completeError) {
-          setError(completeError.message);
-          return;
-        }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'An error occurred');
+      setError(err instanceof Error ? err.message : 'An unexpected error occurred.');
     } finally {
       setLoading(false);
     }
@@ -226,6 +243,13 @@ export function Login() {
               </div>
             )}
 
+            {infoMsg && (
+              <div className="text-sm text-emerald-700 bg-emerald-50 rounded-lg p-3 border border-emerald-200 flex items-start gap-2">
+                <MailCheck className="w-4 h-4 mt-0.5 shrink-0" />
+                <span>{infoMsg}</span>
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={loading}
@@ -242,7 +266,18 @@ export function Login() {
             </button>
           </form>
 
-          <p className="text-xs text-slate-400 text-center mt-6">
+          <div className="mt-4 text-center">
+            <button
+              type="button"
+              onClick={handleResetPassword}
+              disabled={resetting}
+              className="text-xs text-blue-600 hover:underline disabled:opacity-50"
+            >
+              {resetting ? 'Sending reset link...' : 'Forgot password? Send Reset Link'}
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-400 text-center mt-4">
             {mode === 'signin'
               ? 'Access is limited to authorized academy staff.'
               : 'Only emails pre-approved by the academy administrator can set a password.'}
