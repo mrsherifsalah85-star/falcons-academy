@@ -428,6 +428,13 @@ export function ManageStaff() {
       const { error } = await supabase.from('profiles').update(updates).eq('id', editingProfile.id);
       if (error) throw error;
 
+      // Sync role and display name with authorized_users so both lists stay consistent
+      const { error: authSyncError } = await supabase
+        .from('authorized_users')
+        .update({ role, name: displayName })
+        .ilike('email', editingProfile.email.trim());
+      if (authSyncError) throw authSyncError;
+
       await syncSubAdminGroups(editingProfile.id, role, selectedGroupIds);
 
       await loadStaff();
@@ -452,17 +459,21 @@ export function ManageStaff() {
       alert('Failed to update role: ' + error.message);
       return;
     }
+
+    // Sync role with authorized_users so the access list matches the staff account
+    const { error: authSyncError } = await supabase
+      .from('authorized_users')
+      .update({ role: newRole })
+      .ilike('email', p.email.trim());
+    if (authSyncError) {
+      alert('Role updated on profile, but failed to sync access list: ' + authSyncError.message);
+    }
+
     if (newRole !== 'sub_admin') {
       await supabase.from('assistant_groups').delete().eq('assistant_id', p.id);
       setAssignedCountsByStaff((prev) => ({ ...prev, [p.id]: 0 }));
     }
-    setStaff(
-      staff.map((s) =>
-        s.id === p.id
-          ? { ...s, role: newRole, permissions: newRole !== 'sub_admin' ? {} : s.permissions }
-          : s
-      )
-    );
+    await loadStaff();
   };
 
   const handleTogglePermission = (key: string) => {
