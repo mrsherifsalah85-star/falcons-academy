@@ -107,6 +107,14 @@ export function ManageGroups() {
   const [groupImportSummary, setGroupImportSummary] = useState('');
   const [importingGroups, setImportingGroups] = useState(false);
 
+  // Edit Student Modal state
+  const [showEditStudentModal, setShowEditStudentModal] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [editingStudentGroupId, setEditingStudentGroupId] = useState<string>('');
+  const [editStudentName, setEditStudentName] = useState('');
+  const [editStudentEnrollmentDate, setEditStudentEnrollmentDate] = useState('');
+  const [savingStudentEdit, setSavingStudentEdit] = useState(false);
+
   // Students / Exams / Transfer / Student CSV Import state
   const [showExamModal, setShowExamModal] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
@@ -580,6 +588,66 @@ export function ManageGroups() {
       setStudentCountsByGroup((prev) => ({ ...prev, [groupId]: updated.length }));
       setNewStudentName('');
       setNewStudentEnrollmentDate(new Date().toISOString().split('T')[0]);
+    }
+  };
+
+  const openEditStudentModal = (student: Student, groupId: string) => {
+    setEditingStudent(student);
+    setEditingStudentGroupId(groupId);
+    setEditStudentName(student.name);
+    setEditStudentEnrollmentDate(
+      student.enrollment_date
+        ? student.enrollment_date.split('T')[0]
+        : new Date().toISOString().split('T')[0]
+    );
+    setShowEditStudentModal(true);
+  };
+
+  const handleSaveStudentEdit = async () => {
+    if (!editingStudent || !editingStudentGroupId) return;
+    const trimmedName = editStudentName.trim();
+    if (!trimmedName) {
+      alert('Student name cannot be empty.');
+      return;
+    }
+    if (trimmedName.length > 80) {
+      alert('Student name must be 80 characters or fewer.');
+      return;
+    }
+
+    setSavingStudentEdit(true);
+    try {
+      const { data, error } = await supabase
+        .from('students')
+        .update({
+          name: trimmedName,
+          enrollment_date: editStudentEnrollmentDate,
+        })
+        .eq('id', editingStudent.id)
+        .select()
+        .single();
+
+      if (error) {
+        alert('Failed to update student: ' + error.message);
+        return;
+      }
+
+      if (data) {
+        const updatedList = (studentsByGroup[editingStudentGroupId] || [])
+          .map((s) => (s.id === editingStudent.id ? (data as Student) : s))
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+        setStudentsByGroup((prev) => ({
+          ...prev,
+          [editingStudentGroupId]: updatedList,
+        }));
+      }
+
+      setShowEditStudentModal(false);
+      setEditingStudent(null);
+      setEditingStudentGroupId('');
+    } finally {
+      setSavingStudentEdit(false);
     }
   };
 
@@ -1081,6 +1149,13 @@ export function ManageGroups() {
                                         </div>
                                         <div className="flex items-center gap-1 shrink-0">
                                           <button
+                                            onClick={() => openEditStudentModal(student, group.id)}
+                                            className="text-slate-400 hover:text-blue-600 p-1"
+                                            title="Edit student details"
+                                          >
+                                            <Edit2 className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
                                             onClick={() => openTransferModal(student, group.id)}
                                             className="text-slate-400 hover:text-blue-600 p-1"
                                             title="Transfer to another group"
@@ -1090,6 +1165,7 @@ export function ManageGroups() {
                                           <button
                                             onClick={() => handleDeleteStudent(group.id, student.id)}
                                             className="text-slate-300 hover:text-red-500 p-1"
+                                            title="Delete student"
                                           >
                                             <X className="w-4 h-4" />
                                           </button>
@@ -1163,6 +1239,75 @@ export function ManageGroups() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Edit Student Modal */}
+      {showEditStudentModal && editingStudent && (
+        <div
+          className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
+          onClick={() => setShowEditStudentModal(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold text-slate-900">Edit Student</h3>
+              <button
+                onClick={() => setShowEditStudentModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Student Name
+                </label>
+                <input
+                  type="text"
+                  value={editStudentName}
+                  onChange={(e) => setEditStudentName(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSaveStudentEdit()}
+                  placeholder="Student full name"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Enrollment Date
+                </label>
+                <input
+                  type="date"
+                  value={editStudentEnrollmentDate}
+                  onChange={(e) => setEditStudentEnrollmentDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowEditStudentModal(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveStudentEdit}
+                disabled={savingStudentEdit || !editStudentName.trim()}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
+              >
+                {savingStudentEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
