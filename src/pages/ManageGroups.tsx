@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/context/AuthContext';
 import type { Group, Student, Profile, Exam } from '@/types';
 import {
   Plus,
@@ -74,10 +75,12 @@ function splitCsvLine(line: string, delimiter: string): string[] {
 }
 
 export function ManageGroups() {
+  const { profile } = useAuth();
   const [groups, setGroups] = useState<GroupRecord[]>([]);
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [subjects, setSubjects] = useState<SubjectOption[]>([]);
   const [teachers, setTeachers] = useState<Profile[]>([]);
+  const [allowedGroupIds, setAllowedGroupIds] = useState<string[] | null>(null);
   const [studentsByGroup, setStudentsByGroup] = useState<Record<string, Student[]>>({});
   const [studentCountsByGroup, setStudentCountsByGroup] = useState<Record<string, number>>({});
   const [examsByGroup, setExamsByGroup] = useState<Record<string, Exam[]>>({});
@@ -137,6 +140,19 @@ export function ManageGroups() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadData = useCallback(async () => {
+    const isFullAccess =
+      profile?.role === 'super_admin' ||
+      (profile?.role === 'sub_admin' && !!profile?.permissions?.view_all_groups);
+
+    let restrictedGroupIds: string[] | null = null;
+    if (profile?.role === 'sub_admin' && !isFullAccess && profile?.id) {
+      const { data: assignedRows } = await supabase
+        .from('assistant_groups')
+        .select('group_id')
+        .eq('assistant_id', profile.id);
+      restrictedGroupIds = (assignedRows || []).map((r: { group_id: string }) => r.group_id);
+    }
+
     const [groupsRes, teachersRes, branchesRes, subjectsRes] = await Promise.all([
       supabase.from('groups').select('*').order('name'),
       supabase.from('profiles').select('*').in('role', ['teacher', 'super_admin']).order('display_name'),
@@ -174,17 +190,78 @@ export function ManageGroups() {
       from += pageSize;
     }
 
+    setAllowedGroupIds(restrictedGroupIds);
     setGroups(loadedGroups);
     setTeachers(loadedTeachers);
     setBranches(loadedBranches);
     setSubjects(loadedSubjects);
     setStudentCountsByGroup(countsMap);
     setLoading(false);
-  }, []);
+  }, [profile]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const visibleGroupsBase = useMemo(() => {
+    if (allowedGroupIds === null) return groups;
+    const allowedSet = new Set(allowedGroupIds);
+    return groups.filter((g) => allowedSet.has(g.id));
+  }, [groups, allowedGroupIds]);
+
+  const availableBranches = useMemo(() => {
+    if (allowedGroupIds === null) return branches;
+    const allowedBranchIds = new Set(
+      visibleGroupsBase.map((g) => g.branch_id).filter((id): id is string => Boolean(id))
+    );
+    return branches.filter((b) => allowedBranchIds.has(b.id));
+  }, [branches, allowedGroupIds, visibleGroupsBase]);
+
+  useEffect(() => {
+    if (filterBranchId !== 'all' && !availableBranches.some((b) => b.id === filterBranchId)) {
+      setFilterBranchId(availableBranches[0]?.id || 'all');
+    }
+  }, [availableBranches, filterBranchId]);
+
+  const availableSubjects = useMemo(() => {
+    let candidateSubjectIds: Set<string> | null = null;
+
+    if (allowedGroupIds !== null) {
+      const scopedGroups =
+        filterBranchId !== 'all'
+          ? visibleGroupsBase.filter((g) => g.branch_id === filterBranchId)
+          : visibleGroupsBase;
+      candidateSubjectIds = new Set(
+        scopedGroups.map((g) => g.subject_id).filter((id): id is string => Boolean(id))
+      );
+    } else if (filterBranchId !== 'all') {
+      const branchGroupSubjectIds = groups
+        .filter((g) => g.branch_id === filterBranchId && g.subject_id)
+        .map((g) => g.subject_id as string);
+      if (branchGroupSubjectIds.length > 0) {
+        candidateSubjectIds = new Set(branchGroupSubjectIds);
+      }
+    }
+
+    const filteredList = candidateSubjectIds
+      ? subjects.filter((s) => candidateSubjectIds!.has(s.id))
+      : subjects;
+
+    const uniqueByName = new Map<string, SubjectOption>();
+    for (const s of filteredList) {
+      const key = s.name.trim().toLowerCase();
+      if (!uniqueByName.has(key)) {
+        uniqueByName.set(key, s);
+      }
+    }
+    return Array.from(uniqueByName.values());
+  }, [subjects, groups, visibleGroupsBase, allowedGroupIds, filterBranchId]);
+
+  useEffect(() => {
+    if (filterSubjectId !== 'all' && !availableSubjects.some((s) => s.id === filterSubjectId)) {
+      setFilterSubjectId('all');
+    }
+  }, [availableSubjects, filterSubjectId]);
 
   const loadStudents = async (groupId: string) => {
     const { data } = await supabase.from('students').select('*').eq('group_id', groupId).order('name');
@@ -238,7 +315,7 @@ export function ManageGroups() {
 
   const groupedByTeacher = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filteredGroups = groups.filter((g) => {
+    const filteredGroups = visibleGroupsBase.filter((g) => {
       if (filterBranchId !== 'all' && g.branch_id !== filterBranchId) return false;
       if (filterSubjectId !== 'all' && g.subject_id !== filterSubjectId) return false;
       if (!q) return true;
@@ -292,7 +369,7 @@ export function ManageGroups() {
       return a.teacherName.localeCompare(b.teacherName);
     });
   }, [
-    groups,
+    visibleGroupsBase,
     teacherById,
     branchById,
     subjectById,
@@ -305,11 +382,13 @@ export function ManageGroups() {
 
   const openNewGroupModal = () => {
     const defaultBranch =
-      filterBranchId !== 'all' ? filterBranchId : branches[0]?.id || '';
+      filterBranchId !== 'all' ? filterBranchId : availableBranches[0]?.id || '';
     const defaultSubject =
       filterSubjectId !== 'all'
         ? filterSubjectId
-        : subjects.find((s) => s.name.toLowerCase() === 'english')?.id || subjects[0]?.id || '';
+        : availableSubjects.find((s) => s.name.toLowerCase() === 'english')?.id ||
+          availableSubjects[0]?.id ||
+          '';
 
     setEditingGroup(null);
     setGroupModalTab('single');
@@ -519,14 +598,14 @@ export function ManageGroups() {
 
       const defaultSubjectId =
         groupSubject ||
-        subjects.find((s) => s.name.toLowerCase() === 'english')?.id ||
-        subjects[0]?.id ||
+        availableSubjects.find((s) => s.name.toLowerCase() === 'english')?.id ||
+        availableSubjects[0]?.id ||
         null;
 
       const payload = newRows.map((r) => ({
         name: r.name,
         level: r.level,
-        branch_id: groupBranch || branches[0]?.id || null,
+        branch_id: groupBranch || availableBranches[0]?.id || null,
         subject_id: defaultSubjectId,
         teacher_id: r.teacher_id,
         intelligence: r.intelligence,
@@ -890,8 +969,8 @@ export function ManageGroups() {
             onChange={(e) => setFilterBranchId(e.target.value)}
             className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700"
           >
-            <option value="all">All Branches</option>
-            {branches.map((b) => (
+            {availableBranches.length !== 1 && <option value="all">All Branches</option>}
+            {availableBranches.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
               </option>
@@ -904,7 +983,7 @@ export function ManageGroups() {
             className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700"
           >
             <option value="all">All Subjects</option>
-            {subjects.map((s) => (
+            {availableSubjects.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
@@ -1382,7 +1461,7 @@ export function ManageGroups() {
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                     >
                       <option value="">No branch</option>
-                      {branches.map((b) => (
+                      {availableBranches.map((b) => (
                         <option key={b.id} value={b.id}>
                           {b.name}
                         </option>
@@ -1399,7 +1478,7 @@ export function ManageGroups() {
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                     >
                       <option value="">No subject</option>
-                      {subjects.map((s) => (
+                      {availableSubjects.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name}
                         </option>
@@ -1478,7 +1557,7 @@ export function ManageGroups() {
                       onChange={(e) => setGroupBranch(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                     >
-                      {branches.map((b) => (
+                      {availableBranches.map((b) => (
                         <option key={b.id} value={b.id}>
                           {b.name}
                         </option>
@@ -1494,7 +1573,7 @@ export function ManageGroups() {
                       onChange={(e) => setGroupSubject(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                     >
-                      {subjects.map((s) => (
+                      {availableSubjects.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name}
                         </option>
@@ -1583,7 +1662,7 @@ export function ManageGroups() {
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white mb-4"
             >
               <option value="">Select destination group...</option>
-              {groups
+              {visibleGroupsBase
                 .filter((g) => g.id !== transferFromGroup)
                 .map((g) => (
                   <option key={g.id} value={g.id}>
@@ -1658,113 +1737,4 @@ export function ManageGroups() {
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
               placeholder={'Name,Enrollment Date\nStudent Name,2026-12-06'}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono mb-3"
-            />
-
-            {importMsg && (
-              <p
-                className={`text-xs mb-3 ${
-                  importMsg.type === 'success' ? 'text-emerald-600' : 'text-red-600'
-                }`}
-              >
-                {importMsg.text}
-              </p>
-            )}
-
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowImportModal(false)}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={handleImport}
-                disabled={importing || !importText.trim()}
-                className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
-              >
-                {importing ? 'Importing...' : 'Import Students'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Add Exam Modal */}
-      {showExamModal && examGroup && (
-        <div
-          className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
-          onClick={() => setShowExamModal(false)}
-        >
-          <div
-            className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-slate-900">
-                Add Exam — {examGroup.name}
-              </h3>
-              <button
-                onClick={() => setShowExamModal(false)}
-                className="text-slate-400 hover:text-slate-600"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Exam Title</label>
-                <input
-                  type="text"
-                  value={examTitle}
-                  onChange={(e) => setExamTitle(e.target.value)}
-                  placeholder="e.g. Quiz 1"
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Exam Date</label>
-                <input
-                  type="date"
-                  value={examDate}
-                  onChange={(e) => setExamDate(e.target.value)}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Max Score</label>
-                <input
-                  type="number"
-                  min={1}
-                  value={examMaxScore}
-                  onChange={(e) => setExamMaxScore(Math.max(1, Number(e.target.value) || 100))}
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowExamModal(false)}
-                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleAddExam}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
-              >
-                Save Exam
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+              className="w-full px-3 py-2 rounded-lg border border-slate-30
