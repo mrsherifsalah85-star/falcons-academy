@@ -8,9 +8,7 @@ import {
   Plus,
   Trash2,
   Edit2,
-  KeyRound,
-  Copy,
-  RefreshCw,
+  RotateCcw,
   X,
   Loader2,
   Check,
@@ -48,15 +46,6 @@ interface ParsedStaffRow {
   name: string;
   role: StaffRole;
   is_active: boolean;
-}
-
-function generateTempPassword(length = 8): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
-  let result = '';
-  for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
 }
 
 function normalizeRole(raw: unknown): StaffRole {
@@ -182,12 +171,7 @@ export function ManageStaff() {
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const [resetTarget, setResetTarget] = useState<Profile | null>(null);
-  const [newPasswordInput, setNewPasswordInput] = useState('');
-  const [resettingPassword, setResettingPassword] = useState(false);
-  const [resetError, setResetError] = useState('');
-  const [resetSuccess, setResetSuccess] = useState('');
-  const [copiedPassword, setCopiedPassword] = useState(false);
+  const [resettingUserId, setResettingUserId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importedFileName, setImportedFileName] = useState('');
@@ -251,56 +235,30 @@ export function ManageStaff() {
     });
   }, [groups, groupBranchFilter, groupSearchQuery, branchNameMap]);
 
-  const openResetPasswordModal = (p: Profile) => {
-    setResetTarget(p);
-    setNewPasswordInput(generateTempPassword(8));
-    setResetError('');
-    setResetSuccess('');
-    setCopiedPassword(false);
-  };
-
-  const closeResetPasswordModal = () => {
-    setResetTarget(null);
-    setNewPasswordInput('');
-    setResetError('');
-    setResetSuccess('');
-    setCopiedPassword(false);
-    setResettingPassword(false);
-  };
-
-  const handleConfirmResetPassword = async () => {
-    if (!resetTarget) return;
-    const trimmed = newPasswordInput.trim();
-    if (trimmed.length < 6) {
-      setResetError('Password must be at least 6 characters.');
+  const handleResetUserAccount = async (p: Profile) => {
+    if (
+      !confirm(
+        `Reset account for ${p.display_name} (${p.email})? Their old login will be cleared so they can set a new password via First-Time Setup.`
+      )
+    ) {
       return;
     }
 
-    setResettingPassword(true);
-    setResetError('');
-    setResetSuccess('');
+    setResettingUserId(p.id);
     try {
-      const { error } = await supabase.rpc('admin_reset_user_password', {
-        target_user_id: resetTarget.id,
-        new_password: trimmed,
+      const { error } = await supabase.rpc('admin_reset_user_account', {
+        target_user_id: p.id,
       });
       if (error) throw error;
-      setResetSuccess(`Password updated for ${resetTarget.display_name || resetTarget.email}.`);
-    } catch (err) {
-      setResetError(err instanceof Error ? err.message : 'Failed to reset password');
-    } finally {
-      setResettingPassword(false);
-    }
-  };
 
-  const handleCopyPassword = async () => {
-    if (!newPasswordInput.trim()) return;
-    try {
-      await navigator.clipboard.writeText(newPasswordInput.trim());
-      setCopiedPassword(true);
-      setTimeout(() => setCopiedPassword(false), 1500);
-    } catch {
-      setCopiedPassword(false);
+      await loadStaff();
+      alert(
+        `Account reset for ${p.display_name}. They can now open Login -> First-Time Setup and choose their own new password.`
+      );
+    } catch (err) {
+      alert('Failed to reset account: ' + (err instanceof Error ? err.message : String(err)));
+    } finally {
+      setResettingUserId(null);
     }
   };
 
@@ -900,13 +858,19 @@ export function ManageStaff() {
                   </div>
                 )}
                 <div className="flex gap-1">
-                  {currentUser?.role === 'super_admin' && (
+                  {currentUser?.role === 'super_admin' && p.id !== currentUser?.id && (
                     <button
-                      onClick={() => openResetPasswordModal(p)}
-                      className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-md transition-all cursor-pointer"
-                      title="Reset password"
+                      type="button"
+                      onClick={() => handleResetUserAccount(p)}
+                      disabled={resettingUserId === p.id}
+                      className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded-md transition-all disabled:opacity-50 cursor-pointer"
+                      title="Reset account (user sets new password in First-Time Setup)"
                     >
-                      <KeyRound className="w-4 h-4" />
+                      {resettingUserId === p.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
+                      ) : (
+                        <RotateCcw className="w-4 h-4" />
+                      )}
                     </button>
                   )}
                   <button
@@ -931,100 +895,6 @@ export function ManageStaff() {
           );
         })}
       </div>
-
-      {resetTarget && (
-        <div
-          className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
-          onClick={closeResetPasswordModal}
-        >
-          <div
-            className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-amber-600" />
-                Reset Password
-              </h3>
-              <button
-                onClick={closeResetPasswordModal}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <p className="text-sm text-slate-600 mb-3">
-              Set a new password for <strong>{resetTarget.display_name}</strong> ({resetTarget.email}):
-            </p>
-
-            <div className="flex gap-2 mb-3">
-              <input
-                type="text"
-                value={newPasswordInput}
-                onChange={(e) => setNewPasswordInput(e.target.value)}
-                placeholder="Enter new password (min 6 chars)"
-                className="flex-1 px-3.5 py-2 rounded-lg border border-slate-300 text-sm font-mono focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setNewPasswordInput(generateTempPassword(8));
-                  setResetError('');
-                  setResetSuccess('');
-                }}
-                className="px-3 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                title="Generate random password"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyPassword}
-                className="px-3 py-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                title="Copy password"
-              >
-                {copiedPassword ? (
-                  <Check className="w-4 h-4 text-emerald-600" />
-                ) : (
-                  <Copy className="w-4 h-4" />
-                )}
-              </button>
-            </div>
-
-            {resetError && (
-              <div className="text-xs text-red-600 bg-red-50 rounded-lg p-3 border border-red-200 mb-3">
-                {resetError}
-              </div>
-            )}
-
-            {resetSuccess && (
-              <div className="text-xs text-emerald-700 bg-emerald-50 rounded-lg p-3 border border-emerald-200 mb-3">
-                {resetSuccess}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 mt-4">
-              <button
-                type="button"
-                onClick={closeResetPasswordModal}
-                className="px-4 py-2 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmResetPassword}
-                disabled={resettingPassword || newPasswordInput.trim().length < 6}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center gap-1.5 cursor-pointer"
-              >
-                {resettingPassword && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                Save New Password
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {showModal && (
         <div
