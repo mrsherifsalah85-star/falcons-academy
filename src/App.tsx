@@ -7,31 +7,66 @@ import { ManageGroups } from '@/pages/ManageGroups';
 import { ManageStaff } from '@/pages/ManageStaff';
 import { StudentProgress } from '@/pages/StudentProgress';
 import { Loader2 } from 'lucide-react';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 
 function App() {
   const { profile, loading } = useAuth();
   const [activeView, setActiveView] = useState('dashboard');
 
+  const canAccess = useCallback(
+    (view: string): boolean => {
+      if (!profile) return false;
+      if (profile.role === 'super_admin') return true;
+      if (profile.role === 'teacher') return view === 'workspace' || view === 'progress';
+
+      const perms = profile.permissions || {};
+      switch (view) {
+        case 'dashboard':
+          return !!perms['view_dashboard'];
+        case 'workspace':
+          return !!perms['view_teacher_workspace'];
+        case 'progress':
+          return (
+            !!perms['view_teacher_workspace'] ||
+            !!perms['manage_students'] ||
+            !!perms['manage_exams'] ||
+            !!perms['manage_groups']
+          );
+        case 'groups':
+          return (
+            !!perms['manage_groups'] ||
+            !!perms['manage_students'] ||
+            !!perms['manage_exams'] ||
+            !!perms['view_all_groups']
+          );
+        case 'staff':
+          return !!perms['manage_staff'];
+        default:
+          return false;
+      }
+    },
+    [profile]
+  );
+
   useEffect(() => {
     if (!profile) return;
     if (profile.role === 'teacher') {
       setActiveView('workspace');
-    } else if (profile.role === 'super_admin') {
-      setActiveView('dashboard');
-    } else {
-      // sub_admin — pick first accessible view
-      if (profile.permissions['view_dashboard']) {
-        setActiveView('dashboard');
-      } else if (profile.permissions['view_teacher_workspace']) {
-        setActiveView('workspace');
-      } else if (profile.permissions['manage_groups']) {
-        setActiveView('groups');
-      } else if (profile.permissions['manage_staff']) {
-        setActiveView('staff');
-      }
+      return;
     }
-  }, [profile?.id]);
+    if (profile.role === 'super_admin') {
+      setActiveView((prev) => (canAccess(prev) ? prev : 'dashboard'));
+      return;
+    }
+
+    // sub_admin — keep current view if allowed, otherwise pick first accessible view
+    setActiveView((prev) => {
+      if (canAccess(prev)) return prev;
+      const orderedViews = ['dashboard', 'workspace', 'groups', 'progress', 'staff'];
+      const firstAllowed = orderedViews.find((v) => canAccess(v));
+      return firstAllowed || 'workspace';
+    });
+  }, [profile, canAccess]);
 
   if (loading) {
     return (
@@ -44,22 +79,6 @@ function App() {
   if (!profile) {
     return <Login />;
   }
-
-  const isTeacher = profile.role === 'teacher';
-  const isSuperAdmin = profile.role === 'super_admin';
-
-  const canAccess = (view: string): boolean => {
-    if (isSuperAdmin) return true;
-    if (isTeacher) return view === 'workspace' || view === 'progress';
-    const permMap: Record<string, string> = {
-      dashboard: 'view_dashboard',
-      workspace: 'view_teacher_workspace',
-      progress: 'view_teacher_workspace',
-      groups: 'manage_groups',
-      staff: 'manage_staff',
-    };
-    return !!profile.permissions[permMap[view]];
-  };
 
   const renderView = () => {
     if (!canAccess(activeView)) {
