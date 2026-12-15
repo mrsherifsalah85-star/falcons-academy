@@ -1,10 +1,12 @@
 import { createContext, useContext, useEffect, useState, useCallback, ReactNode } from 'react';
+import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import type { Profile, Role } from '@/types';
 
 const SUPER_ADMIN_EMAIL = 'mrsherifsalah85@gmail.com';
 
 interface AuthContextType {
+  user: User | null;
   profile: Profile | null;
   loading: boolean;
   hasPermission: (perm: string) => boolean;
@@ -13,6 +15,7 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType>({
+  user: null,
   profile: null,
   loading: true,
   hasPermission: () => false,
@@ -21,17 +24,22 @@ const AuthContext = createContext<AuthContextType>({
 });
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
   const blockUnauthorized = useCallback(async () => {
     await supabase.auth.signOut();
+    setUser(null);
     setProfile(null);
     setLoading(false);
   }, []);
 
   const fetchAndSetProfile = useCallback(
-    async (userId: string, userEmail?: string) => {
+    async (authUser: User) => {
+      const userId = authUser.id;
+      const userEmail = authUser.email;
+
       if (!userEmail) {
         await blockUnauthorized();
         return;
@@ -105,8 +113,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (!mounted) return;
       if (session?.user) {
-        fetchAndSetProfile(session.user.id, session.user.email ?? undefined);
+        setUser(session.user);
+        fetchAndSetProfile(session.user);
       } else {
+        setUser(null);
         setLoading(false);
       }
     });
@@ -116,8 +126,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
       if (session?.user) {
-        fetchAndSetProfile(session.user.id, session.user.email ?? undefined);
+        setUser(session.user);
+        fetchAndSetProfile(session.user);
       } else {
+        setUser(null);
         setProfile(null);
         setLoading(false);
       }
@@ -134,7 +146,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       data: { session },
     } = await supabase.auth.getSession();
     if (session?.user) {
-      await fetchAndSetProfile(session.user.id, session.user.email ?? undefined);
+      setUser(session.user);
+      await fetchAndSetProfile(session.user);
     }
   }, [fetchAndSetProfile]);
 
@@ -147,11 +160,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = async () => {
     await supabase.auth.signOut();
+    setUser(null);
     setProfile(null);
   };
 
   return (
-    <AuthContext.Provider value={{ profile, loading, hasPermission, refreshProfile, signOut }}>
+    <AuthContext.Provider
+      value={{ user, profile, loading, hasPermission, refreshProfile, signOut }}
+    >
       {children}
     </AuthContext.Provider>
   );
