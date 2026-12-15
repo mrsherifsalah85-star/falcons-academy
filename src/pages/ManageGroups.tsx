@@ -140,16 +140,21 @@ export function ManageGroups() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadData = useCallback(async () => {
+    const rawProfile = profile as (Profile & {
+      permissions?: { view_all_groups?: boolean };
+      branch_id?: string | null;
+    }) | null;
+
     const isFullAccess =
-      profile?.role === 'super_admin' ||
-      (profile?.role === 'sub_admin' && !!profile?.permissions?.view_all_groups);
+      rawProfile?.role === 'super_admin' ||
+      (rawProfile?.role === 'sub_admin' && Boolean(rawProfile?.permissions?.view_all_groups));
 
     let restrictedGroupIds: string[] | null = null;
-    if (profile?.role === 'sub_admin' && !isFullAccess && profile?.id) {
+    if (rawProfile?.role === 'sub_admin' && !isFullAccess && rawProfile?.id) {
       const { data: assignedRows } = await supabase
         .from('assistant_groups')
         .select('group_id')
-        .eq('assistant_id', profile.id);
+        .eq('assistant_id', rawProfile.id);
       restrictedGroupIds = (assignedRows || []).map((r: { group_id: string }) => r.group_id);
     }
 
@@ -217,26 +222,29 @@ export function ManageGroups() {
     return branches.filter((b) => allowedBranchIds.has(b.id));
   }, [branches, allowedGroupIds, visibleGroupsBase]);
 
-  useEffect(() => {
-    if (filterBranchId !== 'all' && !availableBranches.some((b) => b.id === filterBranchId)) {
-      setFilterBranchId(availableBranches[0]?.id || 'all');
+  const effectiveBranchFilter = useMemo(() => {
+    if (filterBranchId === 'all') {
+      return availableBranches.length === 1 ? availableBranches[0].id : 'all';
     }
-  }, [availableBranches, filterBranchId]);
+    return availableBranches.some((b) => b.id === filterBranchId)
+      ? filterBranchId
+      : availableBranches[0]?.id || 'all';
+  }, [filterBranchId, availableBranches]);
 
   const availableSubjects = useMemo(() => {
     let candidateSubjectIds: Set<string> | null = null;
 
     if (allowedGroupIds !== null) {
       const scopedGroups =
-        filterBranchId !== 'all'
-          ? visibleGroupsBase.filter((g) => g.branch_id === filterBranchId)
+        effectiveBranchFilter !== 'all'
+          ? visibleGroupsBase.filter((g) => g.branch_id === effectiveBranchFilter)
           : visibleGroupsBase;
       candidateSubjectIds = new Set(
         scopedGroups.map((g) => g.subject_id).filter((id): id is string => Boolean(id))
       );
-    } else if (filterBranchId !== 'all') {
+    } else if (effectiveBranchFilter !== 'all') {
       const branchGroupSubjectIds = groups
-        .filter((g) => g.branch_id === filterBranchId && g.subject_id)
+        .filter((g) => g.branch_id === effectiveBranchFilter && g.subject_id)
         .map((g) => g.subject_id as string);
       if (branchGroupSubjectIds.length > 0) {
         candidateSubjectIds = new Set(branchGroupSubjectIds);
@@ -255,13 +263,12 @@ export function ManageGroups() {
       }
     }
     return Array.from(uniqueByName.values());
-  }, [subjects, groups, visibleGroupsBase, allowedGroupIds, filterBranchId]);
+  }, [subjects, groups, visibleGroupsBase, allowedGroupIds, effectiveBranchFilter]);
 
-  useEffect(() => {
-    if (filterSubjectId !== 'all' && !availableSubjects.some((s) => s.id === filterSubjectId)) {
-      setFilterSubjectId('all');
-    }
-  }, [availableSubjects, filterSubjectId]);
+  const effectiveSubjectFilter = useMemo(() => {
+    if (filterSubjectId === 'all') return 'all';
+    return availableSubjects.some((s) => s.id === filterSubjectId) ? filterSubjectId : 'all';
+  }, [filterSubjectId, availableSubjects]);
 
   const loadStudents = async (groupId: string) => {
     const { data } = await supabase.from('students').select('*').eq('group_id', groupId).order('name');
@@ -316,8 +323,8 @@ export function ManageGroups() {
   const groupedByTeacher = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const filteredGroups = visibleGroupsBase.filter((g) => {
-      if (filterBranchId !== 'all' && g.branch_id !== filterBranchId) return false;
-      if (filterSubjectId !== 'all' && g.subject_id !== filterSubjectId) return false;
+      if (effectiveBranchFilter !== 'all' && g.branch_id !== effectiveBranchFilter) return false;
+      if (effectiveSubjectFilter !== 'all' && g.subject_id !== effectiveSubjectFilter) return false;
       if (!q) return true;
 
       const tName = (g.teacher_id && teacherById[g.teacher_id]?.display_name) || 'No teacher assigned';
@@ -374,18 +381,18 @@ export function ManageGroups() {
     branchById,
     subjectById,
     searchQuery,
-    filterBranchId,
-    filterSubjectId,
+    effectiveBranchFilter,
+    effectiveSubjectFilter,
     studentsByGroup,
     studentCountsByGroup,
   ]);
 
   const openNewGroupModal = () => {
     const defaultBranch =
-      filterBranchId !== 'all' ? filterBranchId : availableBranches[0]?.id || '';
+      effectiveBranchFilter !== 'all' ? effectiveBranchFilter : availableBranches[0]?.id || '';
     const defaultSubject =
-      filterSubjectId !== 'all'
-        ? filterSubjectId
+      effectiveSubjectFilter !== 'all'
+        ? effectiveSubjectFilter
         : availableSubjects.find((s) => s.name.toLowerCase() === 'english')?.id ||
           availableSubjects[0]?.id ||
           '';
@@ -965,7 +972,7 @@ export function ManageGroups() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
-            value={filterBranchId}
+            value={effectiveBranchFilter}
             onChange={(e) => setFilterBranchId(e.target.value)}
             className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700"
           >
@@ -978,7 +985,7 @@ export function ManageGroups() {
           </select>
 
           <select
-            value={filterSubjectId}
+            value={effectiveSubjectFilter}
             onChange={(e) => setFilterSubjectId(e.target.value)}
             className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm text-slate-700"
           >
@@ -1014,7 +1021,7 @@ export function ManageGroups() {
           <Users className="w-12 h-12 mx-auto mb-3 text-slate-300" />
           <p className="font-medium text-slate-700">No groups found</p>
           <p className="text-sm text-slate-400 mt-1">
-            {searchQuery || filterBranchId !== 'all' || filterSubjectId !== 'all'
+            {searchQuery || effectiveBranchFilter !== 'all' || effectiveSubjectFilter !== 'all'
               ? 'Try clearing your search or filter selections.'
               : 'Create your first group to get started.'}
           </p>
@@ -1737,4 +1744,113 @@ export function ManageGroups() {
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
               placeholder={'Name,Enrollment Date\nStudent Name,2026-12-06'}
-              className="w-full px-3 py-2 rounded-lg border border-slate-30
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono mb-3"
+            />
+
+            {importMsg && (
+              <p
+                className={`text-xs mb-3 ${
+                  importMsg.type === 'success' ? 'text-emerald-600' : 'text-red-600'
+                }`}
+              >
+                {importMsg.text}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={handleImport}
+                disabled={importing || !importText.trim()}
+                className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-xs font-medium hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {importing ? 'Importing...' : 'Import Students'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Exam Modal */}
+      {showExamModal && examGroup && (
+        <div
+          className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
+          onClick={() => setShowExamModal(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl w-full max-w-md p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold text-slate-900">
+                Add Exam — {examGroup.name}
+              </h3>
+              <button
+                onClick={() => setShowExamModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Exam Title</label>
+                <input
+                  type="text"
+                  value={examTitle}
+                  onChange={(e) => setExamTitle(e.target.value)}
+                  placeholder="e.g. Quiz 1"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Exam Date</label>
+                <input
+                  type="date"
+                  value={examDate}
+                  onChange={(e) => setExamDate(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Max Score</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={examMaxScore}
+                  onChange={(e) => setExamMaxScore(Math.max(1, Number(e.target.value) || 100))}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowExamModal(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleAddExam}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+              >
+                Save Exam
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
