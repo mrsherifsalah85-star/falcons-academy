@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, ReactNode } from 'react';
 import { supabase } from '@/lib/supabase';
 import type { Profile, Role } from '@/types';
 
@@ -8,6 +8,7 @@ interface AuthContextType {
   profile: Profile | null;
   loading: boolean;
   hasPermission: (perm: string) => boolean;
+  refreshProfile: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -15,6 +16,7 @@ const AuthContext = createContext<AuthContextType>({
   profile: null,
   loading: true,
   hasPermission: () => false,
+  refreshProfile: async () => {},
   signOut: async () => {},
 });
 
@@ -22,18 +24,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let mounted = true;
+  const blockUnauthorized = useCallback(async () => {
+    await supabase.auth.signOut();
+    setProfile(null);
+    setLoading(false);
+  }, []);
 
-    const blockUnauthorized = async () => {
-      await supabase.auth.signOut();
-      if (mounted) {
-        setProfile(null);
-        setLoading(false);
-      }
-    };
-
-    const loadProfile = async (userId: string, userEmail?: string) => {
+  const fetchAndSetProfile = useCallback(
+    async (userId: string, userEmail?: string) => {
       if (!userEmail) {
         await blockUnauthorized();
         return;
@@ -42,38 +40,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const normalizedEmail = userEmail.trim().toLowerCase();
       const isOwnerSuperAdmin = normalizedEmail === SUPER_ADMIN_EMAIL;
 
-      let role: Role = isOwnerSuperAdmin ? 'super_admin' : 'teacher';
-      let displayName = isOwnerSuperAdmin ? 'Sherif Salah' : normalizedEmail.split('@')[0];
-
       const { data: allowed, error: allowedError } = await supabase
         .from('authorized_users')
         .select('role, name, is_active')
         .eq('email', normalizedEmail)
         .maybeSingle();
 
-      if (!mounted) return;
-
       if (!isOwnerSuperAdmin) {
         if (allowedError || !allowed || !allowed.is_active) {
           await blockUnauthorized();
           return;
         }
-        role = (allowed.role as Role) || 'teacher';
-        displayName = allowed.name || displayName;
-      } else if (!allowedError && allowed) {
-        if (allowed.is_active === false) {
-          await blockUnauthorized();
-          return;
-        }
-        role = (allowed.role as Role) || 'super_admin';
-        displayName = allowed.name || displayName;
+      } else if (!allowedError && allowed && allowed.is_active === false) {
+        await blockUnauthorized();
+        return;
       }
+
+      const defaultRole: Role =
+        (allowed?.role as Role) || (isOwnerSuperAdmin ? 'super_admin' : 'teacher');
+      const defaultName =
+        allowed?.name || (isOwnerSuperAdmin ? 'Sherif Salah' : normalizedEmail.split('@')[0]);
 
       const fallbackProfile: Profile = {
         id: userId,
         email: normalizedEmail,
-        role,
-        display_name: displayName,
+        role: defaultRole,
+        display_name: defaultName,
         permissions: {},
       } as Profile;
 
@@ -84,43 +76,47 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           .eq('id', userId)
           .maybeSingle();
 
-        if (!mounted) return;
-
         if (error || !data) {
           setProfile(fallbackProfile);
         } else {
+          const dbProfile = data as Profile;
+          const resolvedRole: Role =
+            (dbProfile.role as Role) || (allowed?.role as Role) || defaultRole;
           setProfile({
             ...fallbackProfile,
-            ...(data as Profile),
-            role,
-            display_name: allowed?.name || (data as Profile).display_name || displayName,
-            permissions: (data as Profile).permissions || {},
+            ...dbProfile,
+            role: resolvedRole,
+            display_name: dbProfile.display_name || allowed?.name || defaultName,
+            permissions: resolvedRole === 'sub_admin' ? dbProfile.permissions || {} : {},
           });
         }
       } catch {
-        if (mounted) {
-          setProfile(fallbackProfile);
-        }
+        setProfile(fallbackProfile);
       } finally {
-        if (mounted) {
-          setLoading(false);
-        }
+        setLoading(false);
       }
-    };
+    },
+    [blockUnauthorized]
+  );
+
+  useEffect(() => {
+    let mounted = true;
 
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (!mounted) return;
       if (session?.user) {
-        loadProfile(session.user.id, session.user.email ?? undefined);
+        fetchAndSetProfile(session.user.id, session.user.email ?? undefined);
       } else {
         setLoading(false);
       }
     });
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
       if (session?.user) {
-        loadProfile(session.user.id, session.user.email ?? undefined);
+        fetchAndSetProfile(session.user.id, session.user.email ?? undefined);
       } else {
         setProfile(null);
         setLoading(false);
@@ -131,7 +127,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [fetchAndSetProfile]);
+
+  const refreshProfile = useCallback(async () => {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.user) {
+      await fetchAndSetProfile(session.user.id, session.user.email ?? undefined);
+    }
+  }, [fetchAndSetProfile]);
 
   const hasPermission = (perm: string): boolean => {
     if (!profile) return false;
@@ -146,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   return (
-    <AuthContext.Provider value={{ profile, loading, hasPermission, signOut }}>
+    <AuthContext.Provider value={{ profile, loading, hasPermission, refreshProfile, signOut }}>
       {children}
     </AuthContext.Provider>
   );
