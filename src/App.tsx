@@ -6,11 +6,11 @@ import { TeacherWorkspace } from '@/pages/TeacherWorkspace';
 import { ManageGroups } from '@/pages/ManageGroups';
 import { ManageStaff } from '@/pages/ManageStaff';
 import { StudentProgress } from '@/pages/StudentProgress';
-import { Loader2 } from 'lucide-react';
+import { Loader2, RefreshCw, LogOut } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
 
 function App() {
-  const { profile, loading } = useAuth();
+  const { user, profile, loading, signOut } = useAuth();
   const [activeView, setActiveView] = useState('dashboard');
 
   const canAccess = useCallback(
@@ -76,8 +76,45 @@ function App() {
     );
   }
 
-  if (!profile) {
+  // غير مسجل دخول نهائياً
+  if (!user) {
     return <Login />;
+  }
+
+  // مسجل دخول في Auth لكن البروفايل لم يُحمّل أو غير موجود بعد
+  if (!profile) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-lg p-6 text-center space-y-4">
+          <h2 className="text-lg font-semibold text-slate-800">
+            Setting up your profile...
+          </h2>
+          <p className="text-sm text-slate-500">
+            Your account is signed in, but your profile data could not be loaded yet.
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Reload
+            </button>
+            {signOut && (
+              <button
+                type="button"
+                onClick={() => signOut()}
+                className="px-4 py-2 rounded-lg bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200 inline-flex items-center gap-1.5"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign Out
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const renderView = () => {
