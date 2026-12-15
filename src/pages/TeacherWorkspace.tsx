@@ -31,6 +31,28 @@ import {
 const ATTENDANCE_OPTIONS = ['Present', 'Absent'] as const;
 type AttendanceStatus = (typeof ATTENDANCE_OPTIONS)[number];
 
+const COURSE_1_OPTIONS = [
+  'Phonics 1',
+  'Phonics 2',
+  'Phonics 3',
+  'Phonics 4',
+  'Phonics 5',
+  'General 1',
+  'General 2',
+  'General 3',
+  'General 4',
+  'Conversation',
+  'Reading and Writing',
+] as const;
+
+const COURSE_2_OPTIONS = [
+  'Grammar My First 1',
+  'Grammar My First 2',
+  'Grammar My First 3',
+  'Grammar Round Up',
+  'Grammar Advanced',
+] as const;
+
 const READING_OPTIONS = ['Good', 'Needs Practice', 'Needs Study More'];
 const HOMEWORK_OPTIONS = ['Done Well', 'Careless', 'Not Done'];
 const BEHAVIOR_OPTIONS = ['Committed', 'Disruptive'];
@@ -455,6 +477,22 @@ export function TeacherWorkspace() {
     null
   );
 
+  const handleToggleCourse1Active = () => {
+    setCourse1Active((prev) => {
+      const next = !prev;
+      if (next) setCourse2Active(false);
+      return next;
+    });
+  };
+
+  const handleToggleCourse2Active = () => {
+    setCourse2Active((prev) => {
+      const next = !prev;
+      if (next) setCourse1Active(false);
+      return next;
+    });
+  };
+
   const fetchProfilesByIds = useCallback(async (ids: string[]) => {
     const cleanIds = Array.from(
       new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0))
@@ -701,11 +739,13 @@ export function TeacherWorkspace() {
 
   useEffect(() => {
     if (selectedReport) {
+      const c1Act = Boolean(selectedReport.course1_active);
+      const c2Act = c1Act ? false : Boolean(selectedReport.course2_active);
       setSessionContent(selectedReport.content ?? '');
       setSessionHomework(selectedReport.session_homework ?? '');
       setSessionMaterial(selectedReport.session_material ?? '');
-      setCourse1Active(Boolean(selectedReport.course1_active));
-      setCourse2Active(Boolean(selectedReport.course2_active));
+      setCourse1Active(c1Act);
+      setCourse2Active(c2Act);
       setReportDate(selectedReport.report_date);
       setQuizMaxScore(selectedReport.quiz_max_score ?? 100);
       setDictationMaxScore(selectedReport.dictation_max_score ?? 10);
@@ -838,7 +878,10 @@ export function TeacherWorkspace() {
 
     const sessionQuizMaxMap = new Map<string, number>();
     for (const rep of sessionReports) {
-      sessionQuizMaxMap.set(rep.id, rep.quiz_max_score && rep.quiz_max_score > 0 ? rep.quiz_max_score : 100);
+      sessionQuizMaxMap.set(
+        rep.id,
+        rep.quiz_max_score && rep.quiz_max_score > 0 ? rep.quiz_max_score : 100
+      );
       if (!hasCourseFilter || Boolean(rep.course1_active) || Boolean(rep.course2_active)) {
         activeCourseSessionIds.add(rep.id);
       }
@@ -980,17 +1023,20 @@ export function TeacherWorkspace() {
     setSaveMsg(null);
 
     try {
+      const finalCourse1Active = Boolean(course1Active);
+      const finalCourse2Active = finalCourse1Active ? false : Boolean(course2Active);
+
       const currentGroup = groups.find((g) => g.id === selectedGroupId);
       const effectiveTeacherId = currentGroup?.teacher_id || profile.id;
 
       const resolvedC1Start =
         course1StartDate.trim() ||
         courseStats.c1AutoStart ||
-        (course1Active ? reportDate : null);
+        (finalCourse1Active ? reportDate : null);
       const resolvedC2Start =
         course2StartDate.trim() ||
         courseStats.c2AutoStart ||
-        (course2Active ? reportDate : null);
+        (finalCourse2Active ? reportDate : null);
 
       const groupCoursePayload = {
         course1_name: course1Name.trim() || null,
@@ -1012,8 +1058,8 @@ export function TeacherWorkspace() {
       );
 
       const activeStatuses = [
-        course1Active ? courseStats.c1Analysis.status : null,
-        course2Active ? courseStats.c2Analysis.status : null,
+        finalCourse1Active ? courseStats.c1Analysis.status : null,
+        finalCourse2Active ? courseStats.c2Analysis.status : null,
       ].filter((s): s is PaceStatus | 'not_started' => Boolean(s));
 
       const derivedPace: SessionReport['pace'] = activeStatuses.includes('delayed')
@@ -1028,8 +1074,8 @@ export function TeacherWorkspace() {
         content: sessionContent,
         session_homework: sessionHomework,
         session_material: sessionMaterial.trim(),
-        course1_active: course1Active,
-        course2_active: course2Active,
+        course1_active: finalCourse1Active,
+        course2_active: finalCourse2Active,
         pace: derivedPace,
         report_date: reportDate,
         quiz_max_score: quizMaxScore,
@@ -1121,9 +1167,7 @@ export function TeacherWorkspace() {
             if (fallbackErr) throw fallbackErr;
           }
         } else {
-          const { error } = await supabase
-            .from('student_evaluations')
-            .insert(extendedPayload);
+          const { error } = await supabase.from('student_evaluations').insert(extendedPayload);
           if (error) {
             const { error: fallbackErr } = await supabase
               .from('student_evaluations')
@@ -1325,10 +1369,7 @@ export function TeacherWorkspace() {
     }
   };
 
-  const updateWhatsAppAssignment = (
-    studentId: string,
-    val: WhatsAppAssignmentStatus | ''
-  ) => {
+  const updateWhatsAppAssignment = (studentId: string, val: WhatsAppAssignmentStatus | '') => {
     const existing = evaluations.find((e) => e.student_id === studentId);
     if (existing) {
       setEvaluations(
@@ -1841,8 +1882,7 @@ export function TeacherWorkspace() {
       activeCoursesLines.push(
         `• ${course1Name.trim() || 'Course 1'} (${courseStats.c1Actual}/${course1Target} - ${courseStats.c1Analysis.label})`
       );
-    }
-    if (course2Active) {
+    } else if (course2Active) {
       activeCoursesLines.push(
         `• ${course2Name.trim() || 'Course 2'} (${courseStats.c2Actual}/${course2Target} - ${courseStats.c2Analysis.label})`
       );
@@ -1921,6 +1961,7 @@ ${followUpSection}
   const renderCourseRow = ({
     index,
     title,
+    options,
     nameValue,
     onNameChange,
     targetValue,
@@ -1935,6 +1976,7 @@ ${followUpSection}
   }: {
     index: 1 | 2;
     title: string;
+    options: readonly string[];
     nameValue: string;
     onNameChange: (val: string) => void;
     targetValue: number;
@@ -1956,6 +1998,8 @@ ${followUpSection}
         ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
         : 'bg-slate-100 text-slate-600 border-slate-200';
 
+    const hasCustomSavedValue = Boolean(nameValue) && !options.includes(nameValue);
+
     return (
       <div
         className={`rounded-xl border p-3.5 transition-all ${
@@ -1967,15 +2011,21 @@ ${followUpSection}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
           <div className="lg:col-span-4">
             <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              {title} (Editable)
+              {title}
             </label>
-            <input
-              type="text"
+            <select
               value={nameValue}
               onChange={(e) => onNameChange(e.target.value)}
-              placeholder={`e.g. Course ${index} Name / Track...`}
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm text-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
-            />
+              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-800 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none cursor-pointer"
+            >
+              <option value="">{`Select Course ${index}...`}</option>
+              {hasCustomSavedValue && <option value={nameValue}>{nameValue}</option>}
+              {options.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="lg:col-span-3 grid grid-cols-2 gap-2">
@@ -2277,13 +2327,14 @@ ${followUpSection}
                   Courses &amp; Session Pacing (Course 1 &amp; Course 2)
                 </span>
                 <span className="text-xs text-slate-400">
-                  Toggle ON for Course 1, Course 2, or both in this session
+                  Only one course can be ON at a time (Course 1 or Course 2)
                 </span>
               </div>
 
               {renderCourseRow({
                 index: 1,
                 title: 'Row 1 • Course 1',
+                options: COURSE_1_OPTIONS,
                 nameValue: course1Name,
                 onNameChange: setCourse1Name,
                 targetValue: course1Target,
@@ -2293,13 +2344,14 @@ ${followUpSection}
                 onStartDateChange: setCourse1StartDate,
                 autoStartDate: courseStats.c1AutoStart,
                 isActive: course1Active,
-                onToggleActive: () => setCourse1Active((prev) => !prev),
+                onToggleActive: handleToggleCourse1Active,
                 analysis: courseStats.c1Analysis,
               })}
 
               {renderCourseRow({
                 index: 2,
                 title: 'Row 2 • Course 2',
+                options: COURSE_2_OPTIONS,
                 nameValue: course2Name,
                 onNameChange: setCourse2Name,
                 targetValue: course2Target,
@@ -2309,7 +2361,7 @@ ${followUpSection}
                 onStartDateChange: setCourse2StartDate,
                 autoStartDate: courseStats.c2AutoStart,
                 isActive: course2Active,
-                onToggleActive: () => setCourse2Active((prev) => !prev),
+                onToggleActive: handleToggleCourse2Active,
                 analysis: courseStats.c2Analysis,
               })}
             </div>
