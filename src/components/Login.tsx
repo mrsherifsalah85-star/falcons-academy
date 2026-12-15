@@ -42,7 +42,7 @@ export function Login() {
   const handleForgotPasswordNotice = () => {
     setError('');
     setInfoMsg(
-      'Password reset is managed by the academy administrator. Please contact the Super Admin to set a new password for your account.'
+      'To reset your password, contact the Super Admin to reset your account, then use First-Time Setup to create a new password.'
     );
   };
 
@@ -93,17 +93,10 @@ export function Login() {
             signUpError.message.toLowerCase().includes('already exists');
 
           if (alreadyRegistered) {
-            const { error: existingSignInError } = await supabase.auth.signInWithPassword({
-              email: trimmedEmail,
-              password,
-            });
-
-            if (existingSignInError) {
-              setError(
-                'An account with this email already exists. Please contact the academy administrator to reset your password.'
-              );
-              return;
-            }
+            setError(
+              'An account with this email already exists. Ask the Super Admin to reset your account first, then try First-Time Setup again.'
+            );
+            return;
           } else {
             setError(signUpError.message);
             return;
@@ -115,7 +108,7 @@ export function Login() {
           });
 
           if (signInAfterSignUpError) {
-            setInfoMsg('Account created! Please sign in with your new password.');
+            setInfoMsg('Password set! Please sign in with your new password.');
             return;
           }
         }
