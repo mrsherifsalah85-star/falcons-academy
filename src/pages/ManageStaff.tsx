@@ -156,7 +156,6 @@ export function ManageStaff() {
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
   const [loadingGroupsForEdit, setLoadingGroupsForEdit] = useState(false);
 
-  // Branch & search filter inside Assigned Groups
   const [groupBranchFilter, setGroupBranchFilter] = useState<string>('all');
   const [groupSearchQuery, setGroupSearchQuery] = useState('');
 
@@ -171,7 +170,6 @@ export function ManageStaff() {
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Bulk CSV import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importedFileName, setImportedFileName] = useState('');
   const [importedRows, setImportedRows] = useState<ParsedStaffRow[]>([]);
@@ -420,19 +418,19 @@ export function ManageStaff() {
     setSaving(true);
     setSaveError('');
     try {
+      const normalizedEmail = editingProfile.email.trim().toLowerCase();
       const updates: Partial<Profile> = {
-        display_name: displayName,
+        display_name: displayName.trim(),
         permissions: role === 'sub_admin' ? permissions : {},
         role,
       };
       const { error } = await supabase.from('profiles').update(updates).eq('id', editingProfile.id);
       if (error) throw error;
 
-      // Sync role and display name with authorized_users so both lists stay consistent
       const { error: authSyncError } = await supabase
         .from('authorized_users')
-        .update({ role, name: displayName })
-        .ilike('email', editingProfile.email.trim());
+        .update({ role, name: displayName.trim() })
+        .eq('email', normalizedEmail);
       if (authSyncError) throw authSyncError;
 
       await syncSubAdminGroups(editingProfile.id, role, selectedGroupIds);
@@ -452,6 +450,7 @@ export function ManageStaff() {
       alert('You cannot demote yourself. Ask another Super Admin to do it.');
       return;
     }
+    const normalizedEmail = p.email.trim().toLowerCase();
     const updates: Partial<Profile> = { role: newRole };
     if (newRole !== 'sub_admin') updates.permissions = {};
     const { error } = await supabase.from('profiles').update(updates).eq('id', p.id);
@@ -460,11 +459,10 @@ export function ManageStaff() {
       return;
     }
 
-    // Sync role with authorized_users so the access list matches the staff account
     const { error: authSyncError } = await supabase
       .from('authorized_users')
       .update({ role: newRole })
-      .ilike('email', p.email.trim());
+      .eq('email', normalizedEmail);
     if (authSyncError) {
       alert('Role updated on profile, but failed to sync access list: ' + authSyncError.message);
     }
@@ -497,13 +495,13 @@ export function ManageStaff() {
   };
 
   const handleAddAuthorized = async () => {
-    const email = authEmail.trim().toLowerCase();
-    if (!email) return;
+    const normalizedEmail = authEmail.trim().toLowerCase();
+    if (!normalizedEmail) return;
     setAuthSaving(true);
     setAuthError('');
     try {
       const { error } = await supabase.from('authorized_users').insert({
-        email,
+        email: normalizedEmail,
         name: authName.trim(),
         role: authRole,
         is_active: true,
@@ -525,10 +523,11 @@ export function ManageStaff() {
 
   const handleToggleActive = async (user: AuthorizedUser) => {
     setAuthError('');
+    const normalizedEmail = user.email.trim().toLowerCase();
     const { error } = await supabase
       .from('authorized_users')
       .update({ is_active: !user.is_active })
-      .eq('email', user.email);
+      .eq('email', normalizedEmail);
     if (error) {
       setAuthError(error.message);
       return;
@@ -546,7 +545,8 @@ export function ManageStaff() {
       )
     )
       return;
-    const { error } = await supabase.from('authorized_users').delete().eq('email', user.email);
+    const normalizedEmail = user.email.trim().toLowerCase();
+    const { error } = await supabase.from('authorized_users').delete().eq('email', normalizedEmail);
     if (error) {
       setAuthError(error.message);
       return;
@@ -632,7 +632,6 @@ export function ManageStaff() {
           block access without deleting it.
         </p>
 
-        {/* Add to allowlist */}
         <div className="flex flex-col sm:flex-row gap-2 mb-4">
           <input
             type="email"
@@ -673,7 +672,6 @@ export function ManageStaff() {
           </div>
         )}
 
-        {/* Allowlist rows */}
         <div className="space-y-2">
           {authorized.length === 0 ? (
             <p className="text-sm text-slate-400 text-center py-4">
@@ -722,9 +720,9 @@ export function ManageStaff() {
                         >
                           {roleLabel}
                         </span>
-                        {hasAccount && (
-                          <span className="ml-1.5 text-xs text-slate-400">(account created)</span>
-                        )}
+                        <span className="ml-1.5 text-xs text-slate-400">
+                          {hasAccount ? '(account created)' : '(pending setup)'}
+                        </span>
                       </p>
                       <p className="text-xs text-slate-400 truncate">{user.email}</p>
                     </div>
@@ -853,7 +851,6 @@ export function ManageStaff() {
         })}
       </div>
 
-      {/* Add/Edit Staff Modal */}
       {showModal && (
         <div
           className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
@@ -1167,7 +1164,6 @@ export function ManageStaff() {
                               <p className="text-xs text-slate-400 py-2">No groups available.</p>
                             ) : (
                               <>
-                                {/* Branch Filter Pills */}
                                 {branches.length > 0 && (
                                   <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
                                     <button
@@ -1199,7 +1195,6 @@ export function ManageStaff() {
                                   </div>
                                 )}
 
-                                {/* Search + Bulk Select/Clear */}
                                 <div className="flex items-center gap-2">
                                   <div className="relative flex-1">
                                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1307,7 +1302,3 @@ export function ManageStaff() {
             </div>
           </div>
         </div>
-      )}
-    </div>
-  );
-}
