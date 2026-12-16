@@ -598,28 +598,16 @@ export function ManageStaff() {
 
     if (!confirm(warningMsg)) return;
 
-    if (linkedGroupsCount > 0) {
-      const { error: detachError } = await supabase
-        .from('groups')
-        .update({ teacher_id: null })
-        .eq('teacher_id', p.id);
+    const { error } = await supabase.rpc('admin_delete_user_account', {
+      target_user_id: p.id,
+    });
 
-      if (detachError) {
-        alert('Could not unassign groups before deleting: ' + detachError.message);
-        return;
-      }
-    }
-
-    const { error } = await supabase.from('profiles').delete().eq('id', p.id);
     if (error) {
       alert('Could not delete: ' + error.message);
       return;
     }
 
-    setGroups((prev) =>
-      prev.map((g) => (g.teacher_id === p.id ? { ...g, teacher_id: null } : g))
-    );
-    setStaff((prev) => prev.filter((s) => s.id !== p.id));
+    await loadStaff();
   };
 
   if (loading) {
@@ -876,7 +864,7 @@ export function ManageStaff() {
                   <button
                     onClick={() => handleEdit(p)}
                     className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-md transition-all cursor-pointer"
-                    title="Edit details & permissions"
+                    title="Edit staff"
                   >
                     <Edit2 className="w-4 h-4" />
                   </button>
@@ -884,7 +872,7 @@ export function ManageStaff() {
                     <button
                       onClick={() => handleDelete(p)}
                       className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-md transition-all cursor-pointer"
-                      title="Delete account"
+                      title="Delete staff"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
@@ -897,30 +885,26 @@ export function ManageStaff() {
       </div>
 
       {showModal && (
-        <div
-          className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
-          onClick={resetModal}
-        >
-          <div
-            className="bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-6">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
-                  <Shield className="w-5 h-5 text-blue-600" />
-                  {isEditing ? 'Edit Staff Member' : 'Authorize Staff Member'}
-                </h3>
-                <button
-                  onClick={resetModal}
-                  className="text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 w-full max-w-md max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between p-5 border-b border-slate-100 shrink-0">
+              <div className="flex items-center gap-2">
+                <Shield className="w-5 h-5 text-blue-600" />
+                <h2 className="font-semibold text-slate-900">
+                  {isEditing ? `Edit ${editingProfile?.display_name}` : 'Authorize Staff'}
+                </h2>
               </div>
+              <button
+                onClick={resetModal}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-              {!isEditing && (
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg mb-4">
+            {!isEditing && (
+              <div className="px-5 pt-4 shrink-0">
+                <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-lg">
                   <button
                     type="button"
                     onClick={() => {
@@ -928,13 +912,12 @@ export function ManageStaff() {
                       setSaveError('');
                       setImportSummary('');
                     }}
-                    className={`py-2 px-3 rounded-md text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`py-1.5 text-xs font-medium rounded-md transition-all cursor-pointer ${
                       modalTab === 'single'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <UserPlus className="w-3.5 h-3.5" />
                     Single Staff
                   </button>
                   <button
@@ -944,405 +927,335 @@ export function ManageStaff() {
                       setSaveError('');
                       setImportSummary('');
                     }}
-                    className={`py-2 px-3 rounded-md text-xs font-medium transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                    className={`py-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
                       modalTab === 'import'
                         ? 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" />
-                    Import CSV
+                    Import from Excel / CSV
                   </button>
+                </div>
+              </div>
+            )}
+
+            <div className="p-5 space-y-4 overflow-y-auto flex-1">
+              {saveError && (
+                <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 border border-red-200">
+                  {saveError}
+                </div>
+              )}
+              {importSummary && (
+                <div className="text-sm text-emerald-700 bg-emerald-50 rounded-lg p-3 border border-emerald-200">
+                  {importSummary}
                 </div>
               )}
 
               {!isEditing && modalTab === 'import' ? (
                 <div className="space-y-4">
-                  <div className="rounded-lg bg-blue-50 border border-blue-100 p-3 text-xs text-blue-900 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold">Upload CSV file (.csv)</span>
-                      <button
-                        type="button"
-                        onClick={handleDownloadSampleCsv}
-                        className="text-blue-700 hover:underline font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Sample CSV
-                      </button>
-                    </div>
-                    <p className="text-blue-800/90">
-                      Columns: <span className="font-mono">email</span>,{' '}
-                      <span className="font-mono">name</span>,{' '}
-                      <span className="font-mono">role</span> (
-                      <span className="font-mono">teacher</span>,{' '}
-                      <span className="font-mono">sub_admin</span>,{' '}
-                      <span className="font-mono">super_admin</span>). Role defaults to{' '}
-                      <span className="font-mono">teacher</span>.
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-slate-500">
+                      Upload a <span className="font-medium text-slate-700">.csv</span> file with
+                      columns: <span className="font-mono text-slate-700">email, name, role</span>.
                     </p>
+                    <button
+                      type="button"
+                      onClick={handleDownloadSampleCsv}
+                      className="text-xs text-blue-600 hover:text-blue-700 font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Sample CSV
+                    </button>
                   </div>
 
-                  <div>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".csv,text/csv"
-                      onChange={handleFileChange}
-                      className="hidden"
-                      id="staff-file-upload"
-                    />
-                    <label
-                      htmlFor="staff-file-upload"
-                      className="w-full border-2 border-dashed border-slate-300 hover:border-blue-500 rounded-xl p-5 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors bg-slate-50/60"
-                    >
-                      {parsingFile ? (
-                        <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
-                      ) : (
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={parsingFile || saving}
+                    className="w-full border-2 border-dashed border-slate-300 hover:border-blue-400 bg-slate-50/60 hover:bg-blue-50/30 rounded-xl p-5 text-center transition-all cursor-pointer"
+                  >
+                    {parsingFile ? (
+                      <div className="flex flex-col items-center gap-2 text-slate-500">
+                        <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+                        <span className="text-xs">Reading CSV file...</span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center gap-1.5">
                         <Upload className="w-6 h-6 text-blue-600" />
-                      )}
-                      <span className="text-sm font-medium text-slate-700">
-                        {importedFileName || 'Choose CSV file'}
-                      </span>
-                      <span className="text-xs text-slate-400">
-                        Click to select .csv file from your device
-                      </span>
-                    </label>
-                  </div>
+                        <span className="text-sm font-medium text-slate-700">
+                          {importedFileName ? importedFileName : 'Choose a CSV file to upload'}
+                        </span>
+                        <span className="text-xs text-slate-400">
+                          Roles supported: teacher, sub_admin, super_admin
+                        </span>
+                      </div>
+                    )}
+                  </button>
 
                   {importedRows.length > 0 && (
                     <div className="border border-slate-200 rounded-lg overflow-hidden">
-                      <div className="bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 border-b border-slate-200 flex items-center justify-between">
-                        <span>Ready to import: {importedRows.length} staff member(s)</span>
-                        <span className="text-slate-400">Preview</span>
+                      <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
+                        <span className="text-xs font-medium text-slate-700">
+                          Preview ({importedRows.length} staff member
+                          {importedRows.length === 1 ? '' : 's'})
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          Existing emails will be skipped
+                        </span>
                       </div>
-                      <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 text-xs">
+                      <div className="max-h-44 overflow-y-auto divide-y divide-slate-100">
                         {importedRows.map((row) => (
                           <div
                             key={row.email}
-                            className="px-3 py-2 flex items-center justify-between gap-2"
+                            className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
                               <p className="font-medium text-slate-800 truncate">{row.name}</p>
                               <p className="text-slate-400 truncate">{row.email}</p>
                             </div>
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium shrink-0">
-                              {row.role}
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-medium shrink-0">
+                              {row.role === 'super_admin'
+                                ? 'Super Admin'
+                                : row.role === 'sub_admin'
+                                ? 'Sub Admin'
+                                : 'Teacher'}
                             </span>
                           </div>
                         ))}
                       </div>
                     </div>
                   )}
-
-                  {importSummary && (
-                    <div className="text-sm text-emerald-700 bg-emerald-50 rounded-lg p-3 border border-emerald-200">
-                      {importSummary}
-                    </div>
-                  )}
-
-                  {saveError && (
-                    <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 border border-red-200">
-                      {saveError}
-                    </div>
-                  )}
-
-                  <div className="flex gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={resetModal}
-                      className="flex-1 px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleBulkImport}
-                      disabled={saving || importedRows.length === 0}
-                      className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                      Import ({importedRows.length})
-                    </button>
-                  </div>
                 </div>
               ) : (
                 <>
-                  <div className="space-y-4">
-                    {!isEditing && (
-                      <>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-1">
-                            Email to authorize
-                          </label>
-                          <input
-                            type="email"
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            className="w-full px-4 py-2.5 rounded-lg border border-slate-300 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
-                            placeholder="new.staff@academy.com"
-                          />
-                        </div>
-                        <div className="rounded-lg bg-blue-50 border border-blue-100 px-3 py-2.5 text-sm text-blue-800">
-                          The staff member will create their own password from the First-Time Setup
-                          option on the login screen.
-                        </div>
-                      </>
-                    )}
+                  {!isEditing && (
                     <div>
                       <label className="block text-sm font-medium text-slate-700 mb-1">
-                        Display Name
+                        Email Address
                       </label>
                       <input
-                        type="text"
-                        value={displayName}
-                        onChange={(e) => setDisplayName(e.target.value)}
-                        className="w-full px-4 py-2.5 rounded-lg border border-slate-300 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
-                        placeholder="John Doe"
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="staff@academy.com"
+                        className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
                       />
                     </div>
-                    <div>
-                      <label className="block text-sm font-medium text-slate-700 mb-1">Role</label>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRole('super_admin');
-                            setPermissions({});
-                            setSelectedGroupIds([]);
-                          }}
-                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all cursor-pointer ${
-                            role === 'super_admin'
-                              ? 'bg-blue-50 border-blue-300 text-blue-700'
-                              : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                          }`}
-                        >
-                          Super Admin
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRole('sub_admin');
-                          }}
-                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all cursor-pointer ${
-                            role === 'sub_admin'
-                              ? 'bg-amber-50 border-amber-300 text-amber-700'
-                              : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                          }`}
-                        >
-                          Sub Admin
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRole('teacher');
-                            setPermissions({});
-                            setSelectedGroupIds([]);
-                          }}
-                          className={`flex-1 py-2.5 rounded-lg text-sm font-medium border transition-all cursor-pointer ${
-                            role === 'teacher'
-                              ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                              : 'border-slate-200 text-slate-500 hover:bg-slate-50'
-                          }`}
-                        >
-                          Teacher
-                        </button>
-                      </div>
-                    </div>
+                  )}
 
-                    {role === 'sub_admin' && (
-                      <>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-700 mb-2">
-                            Permissions
-                          </label>
-                          <div className="space-y-2">
-                            {ALL_PERMISSIONS.map((perm) => (
-                              <label
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">
+                      Display Name
+                    </label>
+                    <input
+                      type="text"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      placeholder="Full name"
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-slate-700 mb-1">Role</label>
+                    <select
+                      value={role}
+                      onChange={(e) => setRole(e.target.value as StaffRole)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-700 bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                    >
+                      <option value="teacher">Teacher</option>
+                      <option value="sub_admin">Sub Admin</option>
+                      <option value="super_admin">Super Admin</option>
+                    </select>
+                  </div>
+
+                  {role === 'sub_admin' && (
+                    <>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 mb-2">
+                          Permissions
+                        </label>
+                        <div className="space-y-2">
+                          {ALL_PERMISSIONS.map((perm) => {
+                            const checked = !!permissions[perm.key];
+                            return (
+                              <button
                                 key={perm.key}
-                                className="flex items-start gap-3 p-3 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer transition-colors"
+                                type="button"
+                                onClick={() => handleTogglePermission(perm.key)}
+                                className={`w-full flex items-center justify-between p-3 rounded-lg border text-left transition-all cursor-pointer ${
+                                  checked
+                                    ? 'border-blue-500 bg-blue-50/50 text-blue-900'
+                                    : 'border-slate-200 hover:border-slate-300 text-slate-700'
+                                }`}
                               >
-                                <button
-                                  type="button"
-                                  onClick={() => handleTogglePermission(perm.key)}
-                                  className={`mt-0.5 w-5 h-5 rounded border-2 flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                                    permissions[perm.key]
-                                      ? 'bg-blue-600 border-blue-600'
-                                      : 'border-slate-300 bg-white'
+                                <span className="text-sm font-medium">{perm.label}</span>
+                                <span
+                                  className={`w-5 h-5 rounded flex items-center justify-center ${
+                                    checked
+                                      ? 'bg-blue-600 text-white'
+                                      : 'border border-slate-300 bg-white'
                                   }`}
                                 >
-                                  {permissions[perm.key] && (
-                                    <Check className="w-3.5 h-3.5 text-white" />
-                                  )}
+                                  {checked && <Check className="w-3.5 h-3.5" />}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {isEditing && (
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <label className="block text-sm font-medium text-slate-700">
+                              Assigned Groups ({selectedGroupIds.length} selected)
+                            </label>
+                            {filteredGroupsForEdit.length > 0 && (
+                              <div className="flex items-center gap-2 text-xs">
+                                <button
+                                  type="button"
+                                  onClick={handleSelectFilteredGroups}
+                                  className="text-blue-600 hover:text-blue-700 font-medium cursor-pointer"
+                                >
+                                  Select shown
                                 </button>
-                                <div className="min-w-0">
-                                  <p className="text-sm font-medium text-slate-800">{perm.label}</p>
-                                  <p className="text-xs text-slate-400">{perm.description}</p>
-                                </div>
-                              </label>
-                            ))}
+                                <span className="text-slate-300">|</span>
+                                <button
+                                  type="button"
+                                  onClick={handleClearFilteredGroups}
+                                  className="text-slate-500 hover:text-slate-700 font-medium cursor-pointer"
+                                >
+                                  Clear shown
+                                </button>
+                              </div>
+                            )}
                           </div>
 
-                          {permissions.view_all_groups && (
-                            <div className="mt-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                              <strong>View All Groups</strong> is active — this user can view groups
-                              across all branches automatically.
+                          <div className="flex flex-col sm:flex-row gap-2 mb-2">
+                            <div className="relative flex-1">
+                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={groupSearchQuery}
+                                onChange={(e) => setGroupSearchQuery(e.target.value)}
+                                placeholder="Search group or grade..."
+                                className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                              />
+                            </div>
+                            {branches.length > 0 && (
+                              <select
+                                value={groupBranchFilter}
+                                onChange={(e) => setGroupBranchFilter(e.target.value)}
+                                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-700 bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                              >
+                                <option value="all">All Branches</option>
+                                {branches.map((b) => (
+                                  <option key={b.id} value={b.id}>
+                                    {b.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+
+                          {loadingGroupsForEdit ? (
+                            <div className="flex items-center justify-center py-6 border border-slate-200 rounded-lg">
+                              <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                            </div>
+                          ) : filteredGroupsForEdit.length === 0 ? (
+                            <p className="text-xs text-slate-400 text-center py-4 border border-slate-200 rounded-lg bg-slate-50/50">
+                              No matching groups found.
+                            </p>
+                          ) : (
+                            <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                              {filteredGroupsForEdit.map((g) => {
+                                const checked = selectedGroupIds.includes(g.id);
+                                const bName = g.branch_id
+                                  ? branchNameMap.get(g.branch_id)
+                                  : undefined;
+                                return (
+                                  <button
+                                    key={g.id}
+                                    type="button"
+                                    onClick={() => handleToggleAssignedGroup(g.id)}
+                                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left transition-colors cursor-pointer ${
+                                      checked ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-medium text-slate-800 truncate">
+                                        {g.name}
+                                      </p>
+                                      <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                                        {g.level && <span>{g.level}</span>}
+                                        {bName && (
+                                          <span className="inline-flex items-center gap-0.5">
+                                            <MapPin className="w-2.5 h-2.5" />
+                                            {bName}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <span
+                                      className={`w-4 h-4 rounded flex items-center justify-center shrink-0 ${
+                                        checked
+                                          ? 'bg-blue-600 text-white'
+                                          : 'border border-slate-300 bg-white'
+                                      }`}
+                                    >
+                                      {checked && <Check className="w-3 h-3" />}
+                                    </span>
+                                  </button>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
-
-                        {isEditing && (
-                          <div className="space-y-2.5">
-                            <div className="flex items-center justify-between">
-                              <label className="block text-sm font-medium text-slate-700">
-                                Assigned Groups (Assistant Access)
-                              </label>
-                              <span className="text-xs font-semibold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full">
-                                {selectedGroupIds.length} selected
-                              </span>
-                            </div>
-
-                            {loadingGroupsForEdit ? (
-                              <div className="flex items-center gap-2 py-3 text-xs text-slate-500">
-                                <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                                <span>Loading groups...</span>
-                              </div>
-                            ) : groups.length === 0 ? (
-                              <p className="text-xs text-slate-400 py-2">No groups available.</p>
-                            ) : (
-                              <>
-                                {branches.length > 0 && (
-                                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => setGroupBranchFilter('all')}
-                                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
-                                        groupBranchFilter === 'all'
-                                          ? 'bg-slate-900 text-white'
-                                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                      }`}
-                                    >
-                                      All Branches
-                                    </button>
-                                    {branches.map((b) => (
-                                      <button
-                                        key={b.id}
-                                        type="button"
-                                        onClick={() => setGroupBranchFilter(b.id)}
-                                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
-                                          groupBranchFilter === b.id
-                                            ? 'bg-blue-600 text-white'
-                                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                                        }`}
-                                      >
-                                        <MapPin className="w-3 h-3" />
-                                        {b.name}
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-
-                                <div className="flex items-center gap-2">
-                                  <div className="relative flex-1">
-                                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                                    <input
-                                      type="text"
-                                      value={groupSearchQuery}
-                                      onChange={(e) => setGroupSearchQuery(e.target.value)}
-                                      placeholder="Search group or branch..."
-                                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-800 focus:border-blue-500 outline-none"
-                                    />
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={handleSelectFilteredGroups}
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
-                                  >
-                                    Select All
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={handleClearFilteredGroups}
-                                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-500 hover:text-red-600 hover:bg-red-50 shrink-0 cursor-pointer"
-                                  >
-                                    Clear
-                                  </button>
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                                  {filteredGroupsForEdit.length === 0 ? (
-                                    <p className="col-span-full text-xs text-slate-400 text-center py-4">
-                                      No matching groups.
-                                    </p>
-                                  ) : (
-                                    filteredGroupsForEdit.map((g) => {
-                                      const checked = selectedGroupIds.includes(g.id);
-                                      const bName = g.branch_id
-                                        ? branchNameMap.get(g.branch_id)
-                                        : null;
-                                      return (
-                                        <button
-                                          key={g.id}
-                                          type="button"
-                                          onClick={() => handleToggleAssignedGroup(g.id)}
-                                          className={`flex items-center justify-between px-3 py-2 rounded-lg border text-left text-xs transition-all cursor-pointer ${
-                                            checked
-                                              ? 'bg-blue-50 border-blue-300 text-blue-900 font-semibold'
-                                              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                                          }`}
-                                        >
-                                          <div className="min-w-0 pr-1">
-                                            <p className="truncate">
-                                              {g.name}
-                                              {g.level ? ` — ${g.level}` : ''}
-                                            </p>
-                                            <p className="text-[10px] text-slate-500 truncate">
-                                              {bName || 'No Branch'}
-                                            </p>
-                                          </div>
-                                          <span
-                                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                                              checked
-                                                ? 'bg-blue-600 border-blue-600 text-white'
-                                                : 'border-slate-300 bg-white'
-                                            }`}
-                                          >
-                                            {checked && <Check className="w-3 h-3" />}
-                                          </span>
-                                        </button>
-                                      );
-                                    })
-                                  )}
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {saveError && (
-                      <div className="text-sm text-red-600 bg-red-50 rounded-lg p-3 border border-red-200">
-                        {saveError}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex gap-3 mt-6">
-                    <button
-                      onClick={resetModal}
-                      className="flex-1 px-4 py-2.5 rounded-lg border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      onClick={isEditing ? handleSaveEdit : handleCreate}
-                      disabled={saving || (!isEditing && !email.trim())}
-                      className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      {saving && <Loader2 className="w-4 h-4 animate-spin" />}
-                      {isEditing ? 'Save Changes' : 'Add to Access List'}
-                    </button>
-                  </div>
+                      )}
+                    </>
+                  )}
                 </>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 p-5 border-t border-slate-100 shrink-0">
+              <button
+                type="button"
+                onClick={resetModal}
+                className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                Cancel
+              </button>
+              {!isEditing && modalTab === 'import' ? (
+                <button
+                  type="button"
+                  onClick={handleBulkImport}
+                  disabled={saving || importedRows.length === 0}
+                  className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                >
+                  {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Import {importedRows.length > 0 ? `(${importedRows.length})` : ''}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={isEditing ? handleSaveEdit : handleCreate}
+                  disabled={saving || (!isEditing && !email.trim())}
+                  className="px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-60 flex items-center gap-2 cursor-pointer"
+                >
+                  {saving && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {isEditing ? 'Save Changes' : 'Authorize'}
+                </button>
               )}
             </div>
           </div>
