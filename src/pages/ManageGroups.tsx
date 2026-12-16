@@ -160,7 +160,11 @@ export function ManageGroups() {
 
     const [groupsRes, teachersRes, branchesRes, subjectsRes] = await Promise.all([
       supabase.from('groups').select('*').order('name'),
-      supabase.from('profiles').select('*').in('role', ['teacher', 'super_admin']).order('display_name'),
+      supabase
+        .from('profiles')
+        .select('*')
+        .in('role', ['teacher', 'sub_admin', 'super_admin'])
+        .order('display_name'),
       supabase.from('branches').select('id, name').order('created_at', { ascending: true }),
       supabase.from('subjects').select('id, name').order('name'),
     ]);
@@ -1514,6 +1518,11 @@ export function ManageGroups() {
                     {teachers.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.display_name}
+                        {t.role === 'sub_admin'
+                          ? ' (Sub Admin)'
+                          : t.role === 'super_admin'
+                          ? ' (Super Admin)'
+                          : ''}
                       </option>
                     ))}
                   </select>
