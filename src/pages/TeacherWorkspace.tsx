@@ -1989,7 +1989,7 @@ export function TeacherWorkspace() {
           .map((s) => s.name);
 
         if (readingAlertNames.length > 0) {
-          sections.push(`*متابعة القراءة:*\n${formatBulletLines(readingAlertNames)}`);
+          sections.push(`*More Reading Practice:*\n${formatBulletLines(readingAlertNames)}`);
         }
       }
     }
@@ -2094,7 +2094,7 @@ export function TeacherWorkspace() {
 \u{1F4DD} *محتوى السيشن (Session Content):*
 ${topics}
 
-\u{1F4D8} *واجب الجلسة (Session Homework):*
+\u{1F4D8} *واجب السيشن (Session Homework):*
 ${homeworkText}${deadlineLine}${materialLine}
 
 \u26A0\uFE0F *متابعة وتنبيهات الطلاب:*
