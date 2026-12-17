@@ -2076,17 +2076,17 @@ export function TeacherWorkspace() {
     const topics = sessionContent.trim() || 'لم يتم تسجيل محتوى الجلسة بعد.';
     const homeworkText = sessionHomework.trim() || 'لا يوجد واجب مسجل لهذه الجلسة.';
     const deadlineLine = dueDateStr
-      ? `\n\u23F0 *Homework deadline:* ${dueDateStr}`
+      ? `\n\n\u23F0 *Homework deadline:* ${dueDateStr}`
       : '';
 
     const cleanUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
     const materialLine =
       cleanUrls.length > 0
-        ? `\n\u{1F3A5} *Session Video:*\n${formatBulletLines(cleanUrls)}`
+        ? `\n\n\u{1F3A5} *Session Video:*\n${formatBulletLines(cleanUrls)}`
         : '';
 
     const message =
-`\u{1F4DA} *أكاديمية فالكونز - تقرير السيشن* \u{1F4DA}
+`\u{1F4DA} *Falcons Academy* \u{1F985}
 \u{1F4C5} *التاريخ:* ${dateStr}
 \u{1F465} *المجموعة:* ${groupName}
 \u{1F468}\u200D\u{1F3EB} *المدرس:* ${teacherName}${courseLine}
