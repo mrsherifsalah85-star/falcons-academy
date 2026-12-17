@@ -26,12 +26,13 @@ import {
   History,
   Award,
   Sparkles,
+  Link2,
 } from 'lucide-react';
 
 const ATTENDANCE_OPTIONS = ['Present', 'Absent'] as const;
 type AttendanceStatus = (typeof ATTENDANCE_OPTIONS)[number];
 
-const COURSE_1_OPTIONS = [
+const DEFAULT_COURSE_1_OPTIONS = [
   'Phonics 1',
   'Phonics 2',
   'Phonics 3',
@@ -45,13 +46,20 @@ const COURSE_1_OPTIONS = [
   'Reading and Writing',
 ] as const;
 
-const COURSE_2_OPTIONS = [
+const DEFAULT_COURSE_2_OPTIONS = [
   'Grammar My First 1',
   'Grammar My First 2',
   'Grammar My First 3',
   'Grammar Round Up',
   'Grammar Advanced',
 ] as const;
+
+const CUSTOM_COURSES_STORAGE_KEY = 'falcons_custom_courses_v1';
+
+interface CustomCourseCatalog {
+  course1: string[];
+  course2: string[];
+}
 
 const READING_OPTIONS = ['Good', 'Needs Practice', 'Needs Study More'];
 const HOMEWORK_OPTIONS = ['Done Well', 'Careless', 'Not Done'];
@@ -148,6 +156,63 @@ const DEFAULT_SHARE_CONFIG: ShareConfigState = {
   notes: { enabled: true, mode: 'alerts' },
   custom: {},
 };
+
+function loadCustomCoursesFromStorage(): CustomCourseCatalog {
+  try {
+    const raw = localStorage.getItem(CUSTOM_COURSES_STORAGE_KEY);
+    if (!raw) return { course1: [], course2: [] };
+    const parsed = JSON.parse(raw) as Partial<CustomCourseCatalog>;
+    return {
+      course1: Array.isArray(parsed.course1)
+        ? parsed.course1.map((s) => String(s).trim()).filter(Boolean)
+        : [],
+      course2: Array.isArray(parsed.course2)
+        ? parsed.course2.map((s) => String(s).trim()).filter(Boolean)
+        : [],
+    };
+  } catch {
+    return { course1: [], course2: [] };
+  }
+}
+
+function saveCustomCoursesToStorage(catalog: CustomCourseCatalog): void {
+  try {
+    localStorage.setItem(CUSTOM_COURSES_STORAGE_KEY, JSON.stringify(catalog));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function parseMaterialUrls(raw?: string | null): string[] {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return [''];
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed.map((item) => String(item ?? '').trim()).filter(Boolean);
+        return cleaned.length > 0 ? cleaned : [''];
+      }
+    } catch {
+      // Fallback to line/delimiter splitting
+    }
+  }
+
+  const splitLines = trimmed
+    .split(/\r?\n|\s*,\s*/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  return splitLines.length > 0 ? splitLines : [''];
+}
+
+function serializeMaterialUrls(urls: string[]): string {
+  const cleaned = urls.map((u) => u.trim()).filter(Boolean);
+  if (cleaned.length === 0) return '';
+  if (cleaned.length === 1) return cleaned[0];
+  return JSON.stringify(cleaned);
+}
 
 function getAttendanceStatus(ev?: Partial<ExtendedEvaluation> | null): AttendanceStatus {
   const raw = ev?.custom_data?.attendance;
@@ -450,7 +515,14 @@ export function TeacherWorkspace() {
   const [sessionContent, setSessionContent] = useState('');
   const [sessionHomework, setSessionHomework] = useState('');
   const [homeworkDueDate, setHomeworkDueDate] = useState('');
-  const [sessionMaterial, setSessionMaterial] = useState('');
+  const [materialUrls, setMaterialUrls] = useState<string[]>(['']);
+
+  const [customCourses, setCustomCourses] = useState<CustomCourseCatalog>(() =>
+    loadCustomCoursesFromStorage()
+  );
+  const [showAddCourse, setShowAddCourse] = useState(false);
+  const [newCourseSlot, setNewCourseSlot] = useState<1 | 2>(1);
+  const [newCourseName, setNewCourseName] = useState('');
 
   const [course1Name, setCourse1Name] = useState('');
   const [course1Target, setCourse1Target] = useState<number>(20);
@@ -486,6 +558,66 @@ export function TeacherWorkspace() {
   const [whatsappMsg, setWhatsappMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  const course1Options = useMemo(() => {
+    const merged = [...DEFAULT_COURSE_1_OPTIONS, ...customCourses.course1];
+    return Array.from(new Set(merged));
+  }, [customCourses.course1]);
+
+  const course2Options = useMemo(() => {
+    const merged = [...DEFAULT_COURSE_2_OPTIONS, ...customCourses.course2];
+    return Array.from(new Set(merged));
+  }, [customCourses.course2]);
+
+  const handleOpenAddCourseModal = (slot: 1 | 2) => {
+    setNewCourseSlot(slot);
+    setNewCourseName('');
+    setShowAddCourse(true);
+  };
+
+  const handleAddCustomCourse = () => {
+    const trimmed = newCourseName.trim();
+    if (!trimmed) return;
+
+    setCustomCourses((prev) => {
+      const next: CustomCourseCatalog =
+        newCourseSlot === 1
+          ? {
+              ...prev,
+              course1: Array.from(new Set([...prev.course1, trimmed])),
+            }
+          : {
+              ...prev,
+              course2: Array.from(new Set([...prev.course2, trimmed])),
+            };
+      saveCustomCoursesToStorage(next);
+      return next;
+    });
+
+    if (newCourseSlot === 1) {
+      setCourse1Name(trimmed);
+    } else {
+      setCourse2Name(trimmed);
+    }
+
+    setNewCourseName('');
+    setShowAddCourse(false);
+  };
+
+  const handleMaterialUrlChange = (index: number, value: string) => {
+    setMaterialUrls((prev) => prev.map((item, idx) => (idx === index ? value : item)));
+  };
+
+  const handleAddMaterialUrl = () => {
+    setMaterialUrls((prev) => [...prev, '']);
+  };
+
+  const handleRemoveMaterialUrl = (index: number) => {
+    setMaterialUrls((prev) => {
+      if (prev.length <= 1) return [''];
+      return prev.filter((_, idx) => idx !== index);
+    });
+  };
 
   const handleToggleCourse1Active = () => {
     setCourse1Active((prev) => {
@@ -754,7 +886,7 @@ export function TeacherWorkspace() {
       setSessionContent(selectedReport.content ?? '');
       setSessionHomework(selectedReport.session_homework ?? '');
       setHomeworkDueDate(selectedReport.homework_due_date ?? '');
-      setSessionMaterial(selectedReport.session_material ?? '');
+      setMaterialUrls(parseMaterialUrls(selectedReport.session_material));
       setCourse1Active(c1Act);
       setCourse2Active(c2Act);
       setReportDate(selectedReport.report_date);
@@ -764,7 +896,7 @@ export function TeacherWorkspace() {
       setSessionContent('');
       setSessionHomework('');
       setHomeworkDueDate('');
-      setSessionMaterial('');
+      setMaterialUrls(['']);
       setCourse1Active(false);
       setCourse2Active(false);
       setReportDate(new Date().toISOString().split('T')[0]);
@@ -1037,6 +1169,7 @@ export function TeacherWorkspace() {
     try {
       const finalCourse1Active = Boolean(course1Active);
       const finalCourse2Active = finalCourse1Active ? false : Boolean(course2Active);
+      const serializedMaterial = serializeMaterialUrls(materialUrls);
 
       const currentGroup = groups.find((g) => g.id === selectedGroupId);
       const effectiveTeacherId = currentGroup?.teacher_id || profile.id;
@@ -1085,7 +1218,7 @@ export function TeacherWorkspace() {
       const baseSessionPayload = {
         content: sessionContent,
         session_homework: sessionHomework,
-        session_material: sessionMaterial.trim(),
+        session_material: serializedMaterial,
         course1_active: finalCourse1Active,
         course2_active: finalCourse2Active,
         pace: derivedPace,
@@ -1270,7 +1403,7 @@ export function TeacherWorkspace() {
     setSessionContent('');
     setSessionHomework('');
     setHomeworkDueDate('');
-    setSessionMaterial('');
+    setMaterialUrls(['']);
     setCourse1Active(false);
     setCourse2Active(false);
     setReportDate(new Date().toISOString().split('T')[0]);
@@ -1928,9 +2061,12 @@ export function TeacherWorkspace() {
     const deadlineLine = dueDateStr
       ? `\n\u23F0 *آخر ميعاد لإرسال الواجب:* ${dueDateStr}`
       : '';
-    const materialLine = sessionMaterial.trim()
-      ? `\n\u{1F3A5}\n${sessionMaterial.trim()}`
-      : '';
+
+    const cleanUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
+    const materialLine =
+      cleanUrls.length > 0
+        ? `\n\u{1F3A5} *روابط ومواد الجلسة:*\n${formatBulletLines(cleanUrls)}`
+        : '';
 
     const message =
 `\u{1F4DA} *أكاديمية فالكونز - تقرير السيشن* \u{1F4DA}
@@ -2050,9 +2186,19 @@ ${followUpSection}
       >
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
           <div className="lg:col-span-4">
-            <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-              {title}
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-[11px] font-semibold text-slate-500">
+                {title}
+              </label>
+              <button
+                type="button"
+                onClick={() => handleOpenAddCourseModal(index)}
+                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add Course</span>
+              </button>
+            </div>
             <select
               value={nameValue}
               onChange={(e) => onNameChange(e.target.value)}
@@ -2139,6 +2285,8 @@ ${followUpSection}
       </div>
     );
   };
+
+  const validMaterialUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
 
   if (loading) {
     return (
@@ -2358,16 +2506,55 @@ ${followUpSection}
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                  Session Material / Link
-                </label>
-                <input
-                  type="text"
-                  value={sessionMaterial}
-                  onChange={(e) => setSessionMaterial(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-500 outline-none"
-                />
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-semibold text-slate-600 flex items-center gap-1">
+                    <Link2 className="w-3.5 h-3.5 text-blue-600" />
+                    <span>Session Materials / Links ({validMaterialUrls.length})</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAddMaterialUrl}
+                    className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Link</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-44 overflow-y-auto pr-0.5">
+                  {materialUrls.map((url, idx) => (
+                    <div key={idx} className="flex items-center gap-1.5">
+                      <input
+                        type="url"
+                        value={url}
+                        onChange={(e) => handleMaterialUrlChange(idx, e.target.value)}
+                        placeholder={`https://link-${idx + 1}.com`}
+                        className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-slate-300 text-xs focus:border-blue-500 outline-none"
+                      />
+                      {isValidHttpUrl(url) && (
+                        <a
+                          href={url.trim()}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Open link"
+                          className="p-1.5 rounded-lg border border-slate-200 text-blue-600 hover:bg-blue-50 shrink-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
+                      {materialUrls.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveMaterialUrl(idx)}
+                          title="Remove link"
+                          className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -2377,15 +2564,24 @@ ${followUpSection}
                   <Calendar className="w-4 h-4 text-blue-600" />
                   Courses &amp; Session Pacing (Course 1 &amp; Course 2)
                 </span>
-                <span className="text-xs text-slate-400">
-                  Only one course can be ON at a time (Course 1 or Course 2)
-                </span>
+                <div className="flex items-center gap-3 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAddCourseModal(1)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-xs font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Custom Course
+                  </button>
+                  <span className="text-xs text-slate-400">
+                    Only one course can be ON at a time (Course 1 or Course 2)
+                  </span>
+                </div>
               </div>
 
               {renderCourseRow({
                 index: 1,
                 title: 'Row 1 • Course 1',
-                options: COURSE_1_OPTIONS,
+                options: course1Options,
                 nameValue: course1Name,
                 onNameChange: setCourse1Name,
                 targetValue: course1Target,
@@ -2402,7 +2598,7 @@ ${followUpSection}
               {renderCourseRow({
                 index: 2,
                 title: 'Row 2 • Course 2',
-                options: COURSE_2_OPTIONS,
+                options: course2Options,
                 nameValue: course2Name,
                 onNameChange: setCourse2Name,
                 targetValue: course2Target,
@@ -2910,6 +3106,77 @@ ${followUpSection}
         </>
       )}
 
+      {showAddCourse && (
+        <div
+          className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
+          onClick={() => setShowAddCourse(false)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-xl w-full max-w-md p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-semibold text-slate-900">Add New Course</h3>
+              <button onClick={() => setShowAddCourse(false)} className="text-slate-400">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Course Slot
+                </label>
+                <select
+                  value={newCourseSlot}
+                  onChange={(e) => setNewCourseSlot(Number(e.target.value) === 2 ? 2 : 1)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
+                >
+                  <option value={1}>Course 1</option>
+                  <option value={2}>Course 2</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Course Name
+                </label>
+                <input
+                  type="text"
+                  value={newCourseName}
+                  onChange={(e) => setNewCourseName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddCustomCourse();
+                    }
+                  }}
+                  placeholder="e.g. Jolly Phonics / Speaking Level 1"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddCourse(false)}
+                className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleAddCustomCourse}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+              >
+                Save Course
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showAddColumn && (
         <div
           className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4"
@@ -3017,15 +3284,23 @@ ${followUpSection}
               className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm mb-3"
             />
 
-            {sessionMaterial && isValidHttpUrl(sessionMaterial) && (
-              <a
-                href={sessionMaterial.trim()}
-                target="_blank"
-                rel="noreferrer"
-                className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1 mb-3"
-              >
-                Preview material link <ExternalLink className="w-3 h-3" />
-              </a>
+            {validMaterialUrls.length > 0 && (
+              <div className="space-y-1 mb-3">
+                {validMaterialUrls.map((link, idx) =>
+                  isValidHttpUrl(link) ? (
+                    <a
+                      key={idx}
+                      href={link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-xs text-blue-600 hover:underline flex items-center gap-1 truncate"
+                    >
+                      <span>Preview link #{idx + 1}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  ) : null
+                )}
+              </div>
             )}
 
             {whatsappMsg && (
