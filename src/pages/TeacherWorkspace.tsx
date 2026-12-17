@@ -54,8 +54,6 @@ const DEFAULT_COURSE_2_OPTIONS = [
   'Grammar Advanced',
 ] as const;
 
-const CUSTOM_COURSES_STORAGE_KEY = 'falcons_custom_courses_v1';
-
 interface CustomCourseCatalog {
   course1: string[];
   course2: string[];
@@ -156,32 +154,6 @@ const DEFAULT_SHARE_CONFIG: ShareConfigState = {
   notes: { enabled: true, mode: 'alerts' },
   custom: {},
 };
-
-function loadCustomCoursesFromStorage(): CustomCourseCatalog {
-  try {
-    const raw = localStorage.getItem(CUSTOM_COURSES_STORAGE_KEY);
-    if (!raw) return { course1: [], course2: [] };
-    const parsed = JSON.parse(raw) as Partial<CustomCourseCatalog>;
-    return {
-      course1: Array.isArray(parsed.course1)
-        ? parsed.course1.map((s) => String(s).trim()).filter(Boolean)
-        : [],
-      course2: Array.isArray(parsed.course2)
-        ? parsed.course2.map((s) => String(s).trim()).filter(Boolean)
-        : [],
-    };
-  } catch {
-    return { course1: [], course2: [] };
-  }
-}
-
-function saveCustomCoursesToStorage(catalog: CustomCourseCatalog): void {
-  try {
-    localStorage.setItem(CUSTOM_COURSES_STORAGE_KEY, JSON.stringify(catalog));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
 
 function parseMaterialUrls(raw?: string | null): string[] {
   const trimmed = (raw ?? '').trim();
@@ -517,9 +489,10 @@ export function TeacherWorkspace() {
   const [homeworkDueDate, setHomeworkDueDate] = useState('');
   const [materialUrls, setMaterialUrls] = useState<string[]>(['']);
 
-  const [customCourses, setCustomCourses] = useState<CustomCourseCatalog>(() =>
-    loadCustomCoursesFromStorage()
-  );
+  const [customCourses, setCustomCourses] = useState<CustomCourseCatalog>({
+    course1: [],
+    course2: [],
+  });
   const [showAddCourse, setShowAddCourse] = useState(false);
   const [newCourseSlot, setNewCourseSlot] = useState<1 | 2>(1);
   const [newCourseName, setNewCourseName] = useState('');
@@ -559,6 +532,35 @@ export function TeacherWorkspace() {
     null
   );
 
+  useEffect(() => {
+    const loadCustomCourses = async () => {
+      const { data, error } = await supabase
+        .from('custom_courses')
+        .select('slot, name')
+        .order('name');
+
+      if (!error && data) {
+        const c1: string[] = [];
+        const c2: string[] = [];
+        for (const row of data as Array<{ slot: number; name: string }>) {
+          const cleanName = row.name?.trim();
+          if (!cleanName) continue;
+          if (row.slot === 2) {
+            c2.push(cleanName);
+          } else {
+            c1.push(cleanName);
+          }
+        }
+        setCustomCourses({
+          course1: Array.from(new Set(c1)),
+          course2: Array.from(new Set(c2)),
+        });
+      }
+    };
+
+    loadCustomCourses();
+  }, []);
+
   const course1Options = useMemo(() => {
     const merged = [...DEFAULT_COURSE_1_OPTIONS, ...customCourses.course1];
     return Array.from(new Set(merged));
@@ -575,24 +577,29 @@ export function TeacherWorkspace() {
     setShowAddCourse(true);
   };
 
-  const handleAddCustomCourse = () => {
+  const handleAddCustomCourse = async () => {
     const trimmed = newCourseName.trim();
     if (!trimmed) return;
 
-    setCustomCourses((prev) => {
-      const next: CustomCourseCatalog =
-        newCourseSlot === 1
-          ? {
-              ...prev,
-              course1: Array.from(new Set([...prev.course1, trimmed])),
-            }
-          : {
-              ...prev,
-              course2: Array.from(new Set([...prev.course2, trimmed])),
-            };
-      saveCustomCoursesToStorage(next);
-      return next;
+    const { error } = await supabase.from('custom_courses').insert({
+      slot: newCourseSlot,
+      name: trimmed,
+      created_by: profile?.id ?? null,
     });
+
+    if (error && error.code !== '23505') {
+      setSaveMsg({
+        type: 'error',
+        text: extractErrorMessage(error, 'Failed to add custom course'),
+      });
+      return;
+    }
+
+    setCustomCourses((prev) =>
+      newCourseSlot === 1
+        ? { ...prev, course1: Array.from(new Set([...prev.course1, trimmed])) }
+        : { ...prev, course2: Array.from(new Set([...prev.course2, trimmed])) }
+    );
 
     if (newCourseSlot === 1) {
       setCourse1Name(trimmed);
@@ -1772,6 +1779,16 @@ export function TeacherWorkspace() {
       profile?.display_name ||
       'Teacher';
 
+    const activeCourseLabel = course1Active
+      ? course1Name.trim() || 'Course 1'
+      : course2Active
+      ? course2Name.trim() || 'Course 2'
+      : course1Name.trim() || course2Name.trim() || '';
+
+    const courseLine = activeCourseLabel
+      ? `\n\u{1F4D6} *الكورس: ${activeCourseLabel}*`
+      : '';
+
     const dateStr = formatArabicDate(selectedReport.report_date);
     const dueDateStr = formatArabicDate(homeworkDueDate.trim());
 
@@ -2072,7 +2089,7 @@ export function TeacherWorkspace() {
 `\u{1F4DA} *أكاديمية فالكونز - تقرير السيشن* \u{1F4DA}
 \u{1F4C5} *التاريخ:* ${dateStr}
 \u{1F465} *المجموعة:* ${groupName}
-\u{1F468}\u200D\u{1F3EB} *المدرس:* ${teacherName}
+\u{1F468}\u200D\u{1F3EB} *المدرس:* ${teacherName}${courseLine}
 
 \u{1F4DD} *محتوى السيشن (Session Content):*
 ${topics}
