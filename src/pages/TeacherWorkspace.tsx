@@ -2076,13 +2076,13 @@ export function TeacherWorkspace() {
     const topics = sessionContent.trim() || 'لم يتم تسجيل محتوى الجلسة بعد.';
     const homeworkText = sessionHomework.trim() || 'لا يوجد واجب مسجل لهذه الجلسة.';
     const deadlineLine = dueDateStr
-      ? `\n\u23F0 *آخر ميعاد لإرسال الواجب:* ${dueDateStr}`
+      ? `\n\u23F0 *Homework deadline:* ${dueDateStr}`
       : '';
 
     const cleanUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
     const materialLine =
       cleanUrls.length > 0
-        ? `\n\u{1F3A5} *روابط ومواد الجلسة:*\n${formatBulletLines(cleanUrls)}`
+        ? `\n\u{1F3A5} *Session Video:*\n${formatBulletLines(cleanUrls)}`
         : '';
 
     const message =
@@ -2091,13 +2091,13 @@ export function TeacherWorkspace() {
 \u{1F465} *المجموعة:* ${groupName}
 \u{1F468}\u200D\u{1F3EB} *المدرس:* ${teacherName}${courseLine}
 
-\u{1F4DD} *محتوى السيشن (Session Content):*
+\u{1F4DD} *Session Content:*
 ${topics}
 
-\u{1F4D8} *واجب السيشن (Session Homework):*
+\u{1F4D8} *Session Homework:*
 ${homeworkText}${deadlineLine}${materialLine}
 
-\u26A0\uFE0F *متابعة وتنبيهات الطلاب:*
+\u26A0\uFE0F *Student Notes:*
 ${followUpSection}
 
 شكراً لمتابعتكم المستمرة معنا! \u{1F31F}`;
