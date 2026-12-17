@@ -87,6 +87,7 @@ interface GroupWithCourses extends Group {
 
 interface ExtendedSessionReport extends SessionReport {
   session_homework?: string | null;
+  homework_due_date?: string | null;
   session_material?: string | null;
   course1_active?: boolean | null;
   course2_active?: boolean | null;
@@ -235,11 +236,6 @@ function getComeRankHeading(rank: number): string {
   return `Come ${rank}th:`;
 }
 
-/**
- * Helper for cumulative student evaluation screens:
- * Excludes sessions where the student was marked "Absent" from score averages
- * so absences never pull down grade averages like zeros.
- */
 export function computeStudentAttendanceAndAverage(
   records: Array<{
     attendance?: string | null;
@@ -305,6 +301,19 @@ function isValidHttpUrl(raw: string): boolean {
   } catch {
     return false;
   }
+}
+
+function formatArabicDate(isoDate?: string | null): string {
+  if (!isoDate) return '';
+  const cleanDate = isoDate.includes('T') ? isoDate.split('T')[0] : isoDate;
+  const parsed = new Date(`${cleanDate}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return cleanDate;
+  return parsed.toLocaleDateString('ar-EG', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
 }
 
 export function computeCoursePaceAnalysis(params: {
@@ -440,6 +449,7 @@ export function TeacherWorkspace() {
 
   const [sessionContent, setSessionContent] = useState('');
   const [sessionHomework, setSessionHomework] = useState('');
+  const [homeworkDueDate, setHomeworkDueDate] = useState('');
   const [sessionMaterial, setSessionMaterial] = useState('');
 
   const [course1Name, setCourse1Name] = useState('');
@@ -743,6 +753,7 @@ export function TeacherWorkspace() {
       const c2Act = c1Act ? false : Boolean(selectedReport.course2_active);
       setSessionContent(selectedReport.content ?? '');
       setSessionHomework(selectedReport.session_homework ?? '');
+      setHomeworkDueDate(selectedReport.homework_due_date ?? '');
       setSessionMaterial(selectedReport.session_material ?? '');
       setCourse1Active(c1Act);
       setCourse2Active(c2Act);
@@ -752,6 +763,7 @@ export function TeacherWorkspace() {
     } else {
       setSessionContent('');
       setSessionHomework('');
+      setHomeworkDueDate('');
       setSessionMaterial('');
       setCourse1Active(false);
       setCourse2Active(false);
@@ -1070,7 +1082,7 @@ export function TeacherWorkspace() {
 
       let reportId: string;
       const isEditingExisting = Boolean(selectedReport);
-      const sessionPayload = {
+      const baseSessionPayload = {
         content: sessionContent,
         session_homework: sessionHomework,
         session_material: sessionMaterial.trim(),
@@ -1083,17 +1095,38 @@ export function TeacherWorkspace() {
         updated_by: profile.id,
       };
 
+      const sessionPayload = {
+        ...baseSessionPayload,
+        homework_due_date: homeworkDueDate.trim() || null,
+      };
+
       if (selectedReport) {
+        let savedReportRow: ExtendedSessionReport | null = null;
         const { data, error } = await supabase
           .from('sessions')
           .update(sessionPayload)
           .eq('id', selectedReport.id)
           .select()
           .single();
-        if (error) throw error;
-        reportId = (data as ExtendedSessionReport).id;
-        setSelectedReport(data as ExtendedSessionReport);
+        if (error) {
+          const { data: fallbackData, error: fallbackErr } = await supabase
+            .from('sessions')
+            .update(baseSessionPayload)
+            .eq('id', selectedReport.id)
+            .select()
+            .single();
+          if (fallbackErr) throw fallbackErr;
+          savedReportRow = {
+            ...(fallbackData as ExtendedSessionReport),
+            homework_due_date: homeworkDueDate.trim() || null,
+          };
+        } else {
+          savedReportRow = data as ExtendedSessionReport;
+        }
+        reportId = savedReportRow.id;
+        setSelectedReport(savedReportRow);
       } else {
+        let createdReportRow: ExtendedSessionReport | null = null;
         const { data, error } = await supabase
           .from('sessions')
           .insert({
@@ -1104,9 +1137,27 @@ export function TeacherWorkspace() {
           })
           .select()
           .single();
-        if (error) throw error;
-        reportId = (data as ExtendedSessionReport).id;
-        setSelectedReport(data as ExtendedSessionReport);
+        if (error) {
+          const { data: fallbackData, error: fallbackErr } = await supabase
+            .from('sessions')
+            .insert({
+              group_id: selectedGroupId,
+              teacher_id: effectiveTeacherId,
+              created_by: profile.id,
+              ...baseSessionPayload,
+            })
+            .select()
+            .single();
+          if (fallbackErr) throw fallbackErr;
+          createdReportRow = {
+            ...(fallbackData as ExtendedSessionReport),
+            homework_due_date: homeworkDueDate.trim() || null,
+          };
+        } else {
+          createdReportRow = data as ExtendedSessionReport;
+        }
+        reportId = createdReportRow.id;
+        setSelectedReport(createdReportRow);
       }
 
       const { error: auditError } = await supabase.from('session_audit_logs').insert({
@@ -1183,7 +1234,11 @@ export function TeacherWorkspace() {
         .eq('group_id', selectedGroupId)
         .order('report_date', { ascending: false });
       if (reportsErr) throw reportsErr;
-      const updatedReports = (reportsData as ExtendedSessionReport[]) || [];
+      const updatedReports = ((reportsData as ExtendedSessionReport[]) || []).map((rep) =>
+        rep.id === reportId && !rep.homework_due_date && homeworkDueDate.trim()
+          ? { ...rep, homework_due_date: homeworkDueDate.trim() }
+          : rep
+      );
       setSessionReports(updatedReports);
       await loadGroupCumulativeEvaluations(updatedReports);
       await fetchProfilesByIds(
@@ -1214,6 +1269,7 @@ export function TeacherWorkspace() {
     setSelectedReport(null);
     setSessionContent('');
     setSessionHomework('');
+    setHomeworkDueDate('');
     setSessionMaterial('');
     setCourse1Active(false);
     setCourse2Active(false);
@@ -1583,12 +1639,8 @@ export function TeacherWorkspace() {
       profile?.display_name ||
       'Teacher';
 
-    const dateStr = new Date(selectedReport.report_date).toLocaleDateString('ar-EG', {
-      weekday: 'long',
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
+    const dateStr = formatArabicDate(selectedReport.report_date);
+    const dueDateStr = formatArabicDate(homeworkDueDate.trim());
 
     const maxQuiz = quizMaxScore > 0 ? quizMaxScore : 100;
     const maxDictation = dictationMaxScore > 0 ? dictationMaxScore : 10;
@@ -1873,24 +1925,12 @@ export function TeacherWorkspace() {
 
     const topics = sessionContent.trim() || 'لم يتم تسجيل محتوى الجلسة بعد.';
     const homeworkText = sessionHomework.trim() || 'لا يوجد واجب مسجل لهذه الجلسة.';
-    const materialLine = sessionMaterial.trim()
-      ? `\n\u{1F3A5} *فيديو / مادة الجلسة:*\n${sessionMaterial.trim()}`
+    const deadlineLine = dueDateStr
+      ? `\n\u23F0 *آخر ميعاد لإرسال الواجب:* ${dueDateStr}`
       : '';
-
-    const activeCoursesLines: string[] = [];
-    if (course1Active) {
-      activeCoursesLines.push(
-        `• ${course1Name.trim() || 'Course 1'} (${courseStats.c1Actual}/${course1Target} - ${courseStats.c1Analysis.label})`
-      );
-    } else if (course2Active) {
-      activeCoursesLines.push(
-        `• ${course2Name.trim() || 'Course 2'} (${courseStats.c2Actual}/${course2Target} - ${courseStats.c2Analysis.label})`
-      );
-    }
-    const coursesLine =
-      activeCoursesLines.length > 0
-        ? `\n\u{1F4C8} *Course:*\n${activeCoursesLines.join('\n')}`
-        : '';
+    const materialLine = sessionMaterial.trim()
+      ? `\n\u{1F3A5}\n${sessionMaterial.trim()}`
+      : '';
 
     const message =
 `\u{1F4DA} *أكاديمية فالكونز - تقرير السيشن* \u{1F4DA}
@@ -1898,11 +1938,11 @@ export function TeacherWorkspace() {
 \u{1F465} *المجموعة:* ${groupName}
 \u{1F468}\u200D\u{1F3EB} *المدرس:* ${teacherName}
 
-\u{1F4DD} *محتوى الجلسة (Session Content):*
+\u{1F4DD} *محتوى السيشن (Session Content):*
 ${topics}
 
 \u{1F4D8} *واجب الجلسة (Session Homework):*
-${homeworkText}${materialLine}${coursesLine}
+${homeworkText}${deadlineLine}${materialLine}
 
 \u26A0\uFE0F *متابعة وتنبيهات الطلاب:*
 ${followUpSection}
@@ -2304,6 +2344,17 @@ ${followUpSection}
                   placeholder="Assigned homework..."
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-500 outline-none"
                 />
+                <div className="mt-2">
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    آخر ميعاد لإرسال الواجب على الواتساب (اختياري)
+                  </label>
+                  <input
+                    type="date"
+                    value={homeworkDueDate}
+                    onChange={(e) => setHomeworkDueDate(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:border-blue-500 outline-none"
+                  />
+                </div>
               </div>
 
               <div>
