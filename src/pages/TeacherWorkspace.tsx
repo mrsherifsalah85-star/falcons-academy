@@ -340,12 +340,12 @@ function isValidHttpUrl(raw: string): boolean {
   }
 }
 
-function formatArabicDate(isoDate?: string | null): string {
+function formatEnglishDate(isoDate?: string | null): string {
   if (!isoDate) return '';
   const cleanDate = isoDate.includes('T') ? isoDate.split('T')[0] : isoDate;
   const parsed = new Date(`${cleanDate}T00:00:00`);
   if (Number.isNaN(parsed.getTime())) return cleanDate;
-  return parsed.toLocaleDateString('ar-EG', {
+  return parsed.toLocaleDateString('en-US', {
     weekday: 'long',
     year: 'numeric',
     month: 'long',
@@ -935,7 +935,7 @@ export function TeacherWorkspace() {
         (actorId === profile?.id && currentUserFallbackName) ||
         'Staff Member';
       const timeLabel = log.created_at
-        ? new Date(log.created_at).toLocaleString('ar-EG', {
+        ? new Date(log.created_at).toLocaleString('en-US', {
             month: 'short',
             day: 'numeric',
             hour: '2-digit',
@@ -1786,11 +1786,11 @@ export function TeacherWorkspace() {
       : course1Name.trim() || course2Name.trim() || '';
 
     const courseLine = activeCourseLabel
-      ? `\n\u{1F4D6} *الكورس: ${activeCourseLabel}*`
+      ? `\n\u{1F4D6} *Course: ${activeCourseLabel}*`
       : '';
 
-    const dateStr = formatArabicDate(selectedReport.report_date);
-    const dueDateStr = formatArabicDate(homeworkDueDate.trim());
+    const dateStr = formatEnglishDate(selectedReport.report_date);
+    const dueDateStr = formatEnglishDate(homeworkDueDate.trim());
 
     const maxQuiz = quizMaxScore > 0 ? quizMaxScore : 100;
     const maxDictation = dictationMaxScore > 0 ? dictationMaxScore : 10;
@@ -1808,7 +1808,7 @@ export function TeacherWorkspace() {
 
     if (shareConfig.attendance.enabled && absentStudents.length > 0) {
       sections.push(
-        `*الغياب (Absent):*\n${formatBulletLines(absentStudents.map((s) => s.name))}`
+        `*Absent:*\n${formatBulletLines(absentStudents.map((s) => s.name))}`
       );
     }
 
@@ -1857,7 +1857,7 @@ export function TeacherWorkspace() {
             (tier) => `${getComeRankHeading(tier.rank)}\n${formatBulletLines(tier.namesWithScore)}`
           );
 
-          sections.push(`*نتائج الكويز (ترتيب تنازلي):*\n\n${groupedBlocks.join('\n\n')}`);
+          sections.push(`*Quiz Results (Descending):*\n\n${groupedBlocks.join('\n\n')}`);
         }
       } else {
         const lowQuizNames = rankedQuizEntries
@@ -1866,7 +1866,7 @@ export function TeacherWorkspace() {
 
         if (lowQuizNames.length > 0) {
           sections.push(
-            `*طلاب محتاجين يذاكروا أكتر:*\n${formatBulletLines(lowQuizNames)}`
+            `*Students Who Need More Study:*\n${formatBulletLines(lowQuizNames)}`
           );
         }
       }
@@ -1885,7 +1885,7 @@ export function TeacherWorkspace() {
           .filter((item): item is string => Boolean(item));
 
         if (allDictationLines.length > 0) {
-          sections.push(`*نتائج الإملاء (جميع الطلاب):*\n${formatBulletLines(allDictationLines)}`);
+          sections.push(`*Dictation Results (All Students):*\n${formatBulletLines(allDictationLines)}`);
         }
       } else {
         const lowDictationNames = presentStudents
@@ -1900,7 +1900,7 @@ export function TeacherWorkspace() {
 
         if (lowDictationNames.length > 0) {
           sections.push(
-            `*طلاب محتاجين يهتموا بمذاكرة الكلمات والـ dictation أكتر:*\n${formatBulletLines(lowDictationNames)}`
+            `*Students Who Need More Vocabulary & Dictation Practice:*\n${formatBulletLines(lowDictationNames)}`
           );
         }
       }
@@ -1917,7 +1917,7 @@ export function TeacherWorkspace() {
           .filter((item): item is string => Boolean(item));
 
         if (allHomeworkLines.length > 0) {
-          sections.push(`*الواجب (جميع الطلاب):*\n${formatBulletLines(allHomeworkLines)}`);
+          sections.push(`*Homework (All Students):*\n${formatBulletLines(allHomeworkLines)}`);
         }
       } else {
         const homeworkAlertNames = presentStudents
@@ -1929,7 +1929,7 @@ export function TeacherWorkspace() {
 
         if (homeworkAlertNames.length > 0) {
           sections.push(
-            `*طلاب محتاجين يهتموا بعمل الواجب:*\n${formatBulletLines(homeworkAlertNames)}`
+            `*Students Who Need to Focus on Homework:*\n${formatBulletLines(homeworkAlertNames)}`
           );
         }
       }
@@ -1948,7 +1948,7 @@ export function TeacherWorkspace() {
 
         if (allWaLines.length > 0) {
           sections.push(
-            `*واجب الواتساب (WhatsApp Assignment):*\n${formatBulletLines(allWaLines)}`
+            `*WhatsApp Assignment:*\n${formatBulletLines(allWaLines)}`
           );
         }
       } else {
@@ -1961,7 +1961,7 @@ export function TeacherWorkspace() {
 
         if (notSentWaNames.length > 0) {
           sections.push(
-            `*طلاب لم يرسلوا واجب الواتساب:*\n${formatBulletLines(notSentWaNames)}`
+            `*Students Who Didn't Send WhatsApp Assignment:*\n${formatBulletLines(notSentWaNames)}`
           );
         }
       }
@@ -1978,7 +1978,7 @@ export function TeacherWorkspace() {
           .filter((item): item is string => Boolean(item));
 
         if (allReadingLines.length > 0) {
-          sections.push(`*القراءة (جميع الطلاب):*\n${formatBulletLines(allReadingLines)}`);
+          sections.push(`*Reading (All Students):*\n${formatBulletLines(allReadingLines)}`);
         }
       } else {
         const readingAlertNames = presentStudents
@@ -2003,7 +2003,7 @@ export function TeacherWorkspace() {
         });
 
         if (allBehaviorLines.length > 0) {
-          sections.push(`*السلوك (جميع الطلاب):*\n${formatBulletLines(allBehaviorLines)}`);
+          sections.push(`*Behavior (All Students):*\n${formatBulletLines(allBehaviorLines)}`);
         }
       } else {
         const disruptiveNames = presentStudents
@@ -2015,7 +2015,7 @@ export function TeacherWorkspace() {
 
         if (disruptiveNames.length > 0) {
           sections.push(
-            `*ملاحظات على السلوك (طلاب مشاغبين في الـ session):*\n${formatBulletLines(disruptiveNames)}`
+            `*Behavior Notes (Disruptive Students):*\n${formatBulletLines(disruptiveNames)}`
           );
         }
       }
@@ -2032,7 +2032,7 @@ export function TeacherWorkspace() {
         .filter((item): item is string => Boolean(item));
 
       if (noteLines.length > 0) {
-        sections.push(`*ملاحظات (Notes):*\n${formatBulletLines(noteLines)}`);
+        sections.push(`*Notes:*\n${formatBulletLines(noteLines)}`);
       }
     }
 
@@ -2051,7 +2051,7 @@ export function TeacherWorkspace() {
           .filter((item): item is string => Boolean(item));
 
         if (allCustomLines.length > 0) {
-          sections.push(`*${col.name} (جميع الطلاب):*\n${formatBulletLines(allCustomLines)}`);
+          sections.push(`*${col.name} (All Students):*\n${formatBulletLines(allCustomLines)}`);
         }
       } else {
         const alertCustomNames = presentStudents
@@ -2071,10 +2071,10 @@ export function TeacherWorkspace() {
     const followUpSection =
       sections.length > 0
         ? sections.join('\n\n')
-        : 'لا توجد ملاحظات أو حالات متابعة خاصة لهذه الجلسة.';
+        : 'No special notes or follow-up alerts for this session.';
 
-    const topics = sessionContent.trim() || 'لم يتم تسجيل محتوى الجلسة بعد.';
-    const homeworkText = sessionHomework.trim() || 'لا يوجد واجب مسجل لهذه الجلسة.';
+    const topics = sessionContent.trim() || 'No session content recorded yet.';
+    const homeworkText = sessionHomework.trim() || 'No homework assigned for this session.';
     const deadlineLine = dueDateStr
       ? `\n\n\u23F0 *Homework deadline:* ${dueDateStr}`
       : '';
@@ -2087,9 +2087,9 @@ export function TeacherWorkspace() {
 
     const message =
 `\u{1F4DA} *Falcons Academy* \u{1F985}
-\u{1F4C5} *التاريخ:* ${dateStr}
-\u{1F465} *المجموعة:* ${groupName}
-\u{1F468}\u200D\u{1F3EB} *المدرس:* ${teacherName}${courseLine}
+\u{1F4C5} *Date:* ${dateStr}
+\u{1F465} *Group:* ${groupName}
+\u{1F468}\u200D\u{1F3EB} *Teacher:* ${teacherName}${courseLine}
 
 \u{1F4DD} *Session Content:*
 ${topics}
@@ -2100,7 +2100,7 @@ ${homeworkText}${deadlineLine}${materialLine}
 \u26A0\uFE0F *Student Notes:*
 ${followUpSection}
 
-شكراً لمتابعتكم المستمرة معنا! \u{1F31F}`;
+Thank you for your continuous follow-up! \u{1F31F}`;
 
     const encoded = encodeURIComponent(message);
     const phone = whatsappNumber.replace(/\D/g, '');
@@ -2511,7 +2511,7 @@ ${followUpSection}
                 />
                 <div className="mt-2">
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                    آخر ميعاد لإرسال الواجب على الواتساب (اختياري)
+                    Homework Deadline (Optional)
                   </label>
                   <input
                     type="date"
