@@ -496,6 +496,8 @@ export function TeacherWorkspace() {
   const [showAddCourse, setShowAddCourse] = useState(false);
   const [newCourseSlot, setNewCourseSlot] = useState<1 | 2>(1);
   const [newCourseName, setNewCourseName] = useState('');
+  const [addingCourse, setAddingCourse] = useState(false);
+  const [addCourseError, setAddCourseError] = useState<string | null>(null);
 
   const [course1Name, setCourse1Name] = useState('');
   const [course1Target, setCourse1Target] = useState<number>(20);
@@ -574,41 +576,51 @@ export function TeacherWorkspace() {
   const handleOpenAddCourseModal = (slot: 1 | 2) => {
     setNewCourseSlot(slot);
     setNewCourseName('');
+    setAddCourseError(null);
     setShowAddCourse(true);
   };
 
   const handleAddCustomCourse = async () => {
     const trimmed = newCourseName.trim();
-    if (!trimmed) return;
-
-    const { error } = await supabase.from('custom_courses').insert({
-      slot: newCourseSlot,
-      name: trimmed,
-      created_by: profile?.id ?? null,
-    });
-
-    if (error && error.code !== '23505') {
-      setSaveMsg({
-        type: 'error',
-        text: extractErrorMessage(error, 'Failed to add custom course'),
-      });
+    if (!trimmed) {
+      setAddCourseError('Please enter a course name.');
       return;
     }
 
-    setCustomCourses((prev) =>
-      newCourseSlot === 1
-        ? { ...prev, course1: Array.from(new Set([...prev.course1, trimmed])) }
-        : { ...prev, course2: Array.from(new Set([...prev.course2, trimmed])) }
-    );
+    setAddingCourse(true);
+    setAddCourseError(null);
 
-    if (newCourseSlot === 1) {
-      setCourse1Name(trimmed);
-    } else {
-      setCourse2Name(trimmed);
+    try {
+      const { error } = await supabase.from('custom_courses').insert({
+        slot: newCourseSlot,
+        name: trimmed,
+        created_by: profile?.id ?? null,
+      });
+
+      if (error && error.code !== '23505') {
+        setAddCourseError(extractErrorMessage(error, 'Failed to add custom course'));
+        return;
+      }
+
+      setCustomCourses((prev) =>
+        newCourseSlot === 1
+          ? { ...prev, course1: Array.from(new Set([...prev.course1, trimmed])) }
+          : { ...prev, course2: Array.from(new Set([...prev.course2, trimmed])) }
+      );
+
+      if (newCourseSlot === 1) {
+        setCourse1Name(trimmed);
+      } else {
+        setCourse2Name(trimmed);
+      }
+
+      setNewCourseName('');
+      setShowAddCourse(false);
+    } catch (err) {
+      setAddCourseError(extractErrorMessage(err, 'Unexpected error while saving course'));
+    } finally {
+      setAddingCourse(false);
     }
-
-    setNewCourseName('');
-    setShowAddCourse(false);
   };
 
   const handleMaterialUrlChange = (index: number, value: string) => {
@@ -3161,7 +3173,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                 <input
                   type="text"
                   value={newCourseName}
-                  onChange={(e) => setNewCourseName(e.target.value)}
+                  onChange={(e) => {
+                    setNewCourseName(e.target.value);
+                    if (addCourseError) setAddCourseError(null);
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
@@ -3174,6 +3189,13 @@ Thank you for your continuous follow-up! \u{1F31F}`;
               </div>
             </div>
 
+            {addCourseError && (
+              <div className="mt-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{addCourseError}</span>
+              </div>
+            )}
+
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
@@ -3185,9 +3207,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
               <button
                 type="button"
                 onClick={handleAddCustomCourse}
-                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700"
+                disabled={addingCourse}
+                className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 disabled:opacity-50"
               >
-                Save Course
+                {addingCourse ? 'Saving...' : 'Save Course'}
               </button>
             </div>
           </div>
