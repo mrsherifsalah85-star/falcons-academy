@@ -59,7 +59,7 @@ interface CustomCourseCatalog {
   course2: string[];
 }
 
-const READING_OPTIONS = ['Good', 'Needs Practice', 'Needs Study More'];
+const READING_OPTIONS = ['Excellent', 'Good', 'Needs Practice', 'Needs Study More'];
 const HOMEWORK_OPTIONS = ['Done Well', 'Careless', 'Not Done'];
 const BEHAVIOR_OPTIONS = ['Committed', 'Disruptive'];
 const WHATSAPP_ASSIGNMENT_OPTIONS = ['Sent', 'Not Sent'] as const;
@@ -233,7 +233,7 @@ function computeTaskPoints(
     points += 1;
   }
 
-  if (ev.reading === 'Good') {
+  if (ev.reading === 'Excellent' || ev.reading === 'Good') {
     points += 1;
   }
 
