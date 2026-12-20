@@ -531,6 +531,7 @@ export function TeacherWorkspace() {
   const [syncing, setSyncing] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [loadingEvaluations, setLoadingEvaluations] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [saveMsg, setSaveMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -836,7 +837,6 @@ export function TeacherWorkspace() {
               }
             }
 
-            // Keep any local unsaved rows that haven't appeared in DB yet
             const incomingIds = new Set(incomingRows.map((r) => r.student_id));
             for (const local of prev) {
               if (!incomingIds.has(local.student_id)) {
@@ -959,6 +959,7 @@ export function TeacherWorkspace() {
       setAllGroupEvaluations([]);
       setDirtyCells({});
       setDirtySessionFields(new Set());
+      setLoadingEvaluations(false);
       return;
     }
 
@@ -1019,14 +1020,19 @@ export function TeacherWorkspace() {
       setEvaluations([]);
       setAuditLogs([]);
       setLiveStatus('offline');
+      setLoadingEvaluations(false);
       return;
     }
+
+    let cancelled = false;
+    setLoadingEvaluations(true);
 
     supabase
       .from('student_evaluations')
       .select('*')
       .eq('session_report_id', selectedReport.id)
       .then(({ data, error }) => {
+        if (cancelled) return;
         if (error) {
           setSaveMsg({
             type: 'error',
@@ -1035,9 +1041,16 @@ export function TeacherWorkspace() {
         } else {
           setEvaluations((data as ExtendedEvaluation[]) || []);
         }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEvaluations(false);
       });
 
     loadAuditLogs(selectedReport.id);
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedReport?.id, loadAuditLogs]);
 
   // Supabase Realtime subscription for collaborative editing
@@ -1083,7 +1096,6 @@ export function TeacherWorkspace() {
               return copy;
             }
 
-            // Merge incoming columns into local while preserving dirty cells
             const mergedCustom: Record<string, unknown> = {
               ...(nextRow.custom_data ?? {}),
             };
@@ -1404,6 +1416,11 @@ export function TeacherWorkspace() {
     quizMaxScore,
   ]);
 
+  const dirtyStudentsCount = useMemo(
+    () => Object.values(dirtyCells).filter((set) => set.size > 0).length,
+    [dirtyCells]
+  );
+
   const toggleBuiltinEnabled = (key: BuiltinShareKey) => {
     setShareConfig((prev) => ({
       ...prev,
@@ -1455,6 +1472,21 @@ export function TeacherWorkspace() {
     if (!profile?.id) {
       setSaveMsg({ type: 'error', text: 'User profile not found. Please sign in again.' });
       return;
+    }
+    if (selectedReport && loadingEvaluations) {
+      setSaveMsg({
+        type: 'error',
+        text: 'Still loading session evaluations. Please wait a moment before saving.',
+      });
+      return;
+    }
+
+    const isEditingExisting = Boolean(selectedReport);
+    if (isEditingExisting && dirtyStudentsCount === 0 && dirtySessionFields.size === 0) {
+      const confirmed = confirm(
+        'No changes were made to this session report. Save anyway and record an update in history?'
+      );
+      if (!confirmed) return;
     }
 
     setSaving(true);
@@ -1508,7 +1540,6 @@ export function TeacherWorkspace() {
         : 'on_time';
 
       let reportId: string;
-      const isEditingExisting = Boolean(selectedReport);
 
       const baseSessionPayload = {
         content: sessionContent,
@@ -1665,7 +1696,6 @@ export function TeacherWorkspace() {
             upsertPayload.extra_points = extraVal;
             upsertPayload.custom_data = baseCustom;
           } else {
-            // Merge ONLY cells changed by this user on top of latest DB row
             upsertPayload.quiz_score = latestRow?.quiz_score ?? null;
             upsertPayload.dictation = latestRow?.dictation ?? null;
             upsertPayload.reading = latestRow?.reading ?? null;
@@ -1734,7 +1764,6 @@ export function TeacherWorkspace() {
         }
       }
 
-      // Clear dirty trackers for saved cells/session
       setDirtyCells({});
       setDirtySessionFields(new Set());
 
@@ -1793,6 +1822,7 @@ export function TeacherWorkspace() {
     setAuditLogs([]);
     setDirtyCells({});
     setDirtySessionFields(new Set());
+    setLoadingEvaluations(false);
   };
 
   const handleDeleteReport = async () => {
@@ -2694,7 +2724,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
   };
 
   const validMaterialUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
-  const dirtyStudentsCount = Object.values(dirtyCells).filter((set) => set.size > 0).length;
+  const isSaveDisabled = saving || !selectedGroupId || (Boolean(selectedReport) && loadingEvaluations);
 
   if (loading) {
     return (
@@ -2771,11 +2801,17 @@ Thank you for your continuous follow-up! \u{1F31F}`;
           </button>
           <button
             onClick={handleSaveReport}
-            disabled={saving || !selectedGroupId}
+            disabled={isSaveDisabled}
             className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5 shadow-sm"
           >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            Save Report{dirtyStudentsCount > 0 ? ` (${dirtyStudentsCount})` : ''}
+            {saving || (selectedReport && loadingEvaluations) ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4" />
+            )}
+            {selectedReport && loadingEvaluations
+              ? 'Loading...'
+              : `Save Report${dirtyStudentsCount > 0 ? ` (${dirtyStudentsCount})` : ''}`}
           </button>
         </div>
       </div>
@@ -3267,7 +3303,19 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {students.length === 0 ? (
+                  {selectedReport && loadingEvaluations ? (
+                    <tr>
+                      <td
+                        colSpan={11 + customColumns.length}
+                        className="py-10 text-center text-slate-500"
+                      >
+                        <div className="inline-flex items-center gap-2">
+                          <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                          <span>Loading session evaluations...</span>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : students.length === 0 ? (
                     <tr>
                       <td
                         colSpan={11 + customColumns.length}
