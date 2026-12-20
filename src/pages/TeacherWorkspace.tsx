@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
 import type { Group, Student, SessionReport, Evaluation, CustomColumn } from '@/types';
@@ -27,6 +27,7 @@ import {
   Award,
   Sparkles,
   Link2,
+  RefreshCw,
 } from 'lucide-react';
 
 const ATTENDANCE_OPTIONS = ['Present', 'Absent'] as const;
@@ -80,6 +81,8 @@ type BuiltinShareKey =
   | 'notes';
 type FieldMode = 'alerts' | 'all';
 type PaceStatus = 'on_time' | 'delayed' | 'faster';
+
+type DirtyCellMap = Record<string, Set<string>>; // studentId -> Set of field keys
 
 interface GroupWithCourses extends Group {
   teacher_id?: string | null;
@@ -488,6 +491,7 @@ export function TeacherWorkspace() {
   const [sessionHomework, setSessionHomework] = useState('');
   const [homeworkDueDate, setHomeworkDueDate] = useState('');
   const [materialUrls, setMaterialUrls] = useState<string[]>(['']);
+  const [dirtySessionFields, setDirtySessionFields] = useState<Set<string>>(() => new Set());
 
   const [customCourses, setCustomCourses] = useState<CustomCourseCatalog>({
     course1: [],
@@ -517,6 +521,15 @@ export function TeacherWorkspace() {
   const [customColumns, setCustomColumns] = useState<CustomColumn[]>([]);
   const [shareConfig, setShareConfig] = useState<ShareConfigState>(DEFAULT_SHARE_CONFIG);
 
+  // Dirty tracking per student & field key for column-level merge
+  const [dirtyCells, setDirtyCells] = useState<DirtyCellMap>({});
+  const dirtyCellsRef = useRef<DirtyCellMap>({});
+  dirtyCellsRef.current = dirtyCells;
+
+  const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'offline'>('offline');
+  const [liveBanner, setLiveBanner] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -533,6 +546,22 @@ export function TeacherWorkspace() {
   const [whatsappMsg, setWhatsappMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  const markCellDirty = useCallback((studentId: string, fieldKey: string) => {
+    setDirtyCells((prev) => {
+      const nextSet = prev[studentId] ? new Set(prev[studentId]) : new Set<string>();
+      nextSet.add(fieldKey);
+      return { ...prev, [studentId]: nextSet };
+    });
+  }, []);
+
+  const markSessionDirty = useCallback((fieldKey: string) => {
+    setDirtySessionFields((prev) => {
+      const next = new Set(prev);
+      next.add(fieldKey);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const loadCustomCourses = async () => {
@@ -624,14 +653,17 @@ export function TeacherWorkspace() {
   };
 
   const handleMaterialUrlChange = (index: number, value: string) => {
+    markSessionDirty('session_material');
     setMaterialUrls((prev) => prev.map((item, idx) => (idx === index ? value : item)));
   };
 
   const handleAddMaterialUrl = () => {
+    markSessionDirty('session_material');
     setMaterialUrls((prev) => [...prev, '']);
   };
 
   const handleRemoveMaterialUrl = (index: number) => {
+    markSessionDirty('session_material');
     setMaterialUrls((prev) => {
       if (prev.length <= 1) return [''];
       return prev.filter((_, idx) => idx !== index);
@@ -639,6 +671,8 @@ export function TeacherWorkspace() {
   };
 
   const handleToggleCourse1Active = () => {
+    markSessionDirty('course1_active');
+    markSessionDirty('course2_active');
     setCourse1Active((prev) => {
       const next = !prev;
       if (next) setCourse2Active(false);
@@ -647,6 +681,8 @@ export function TeacherWorkspace() {
   };
 
   const handleToggleCourse2Active = () => {
+    markSessionDirty('course1_active');
+    markSessionDirty('course2_active');
     setCourse2Active((prev) => {
       const next = !prev;
       if (next) setCourse1Active(false);
@@ -721,6 +757,105 @@ export function TeacherWorkspace() {
       setAllGroupEvaluations(data as ExtendedEvaluation[]);
     }
   }, []);
+
+  const refreshSelectedReportData = useCallback(
+    async (reportId: string, showSpinner = false) => {
+      if (!reportId) return;
+      if (showSpinner) setSyncing(true);
+      try {
+        const [{ data: sessionRow }, { data: evalRows }] = await Promise.all([
+          supabase.from('sessions').select('*').eq('id', reportId).maybeSingle(),
+          supabase.from('student_evaluations').select('*').eq('session_report_id', reportId),
+        ]);
+
+        if (sessionRow) {
+          const latestSession = sessionRow as ExtendedSessionReport;
+          setSelectedReport(latestSession);
+          setSessionReports((prev) =>
+            prev.map((r) => (r.id === latestSession.id ? latestSession : r))
+          );
+          if (!dirtySessionFields.has('content')) setSessionContent(latestSession.content ?? '');
+          if (!dirtySessionFields.has('session_homework'))
+            setSessionHomework(latestSession.session_homework ?? '');
+          if (!dirtySessionFields.has('homework_due_date'))
+            setHomeworkDueDate(latestSession.homework_due_date ?? '');
+          if (!dirtySessionFields.has('session_material'))
+            setMaterialUrls(parseMaterialUrls(latestSession.session_material));
+        }
+
+        if (evalRows) {
+          const incomingRows = evalRows as ExtendedEvaluation[];
+          const currentDirty = dirtyCellsRef.current;
+
+          setEvaluations((prev) => {
+            const prevMap = new Map(prev.map((e) => [e.student_id, e]));
+            const mergedList: ExtendedEvaluation[] = [];
+
+            for (const incoming of incomingRows) {
+              const local = prevMap.get(incoming.student_id);
+              const changed = currentDirty[incoming.student_id];
+
+              if (!local || !changed || changed.size === 0) {
+                mergedList.push(incoming);
+              } else {
+                const mergedCustom: Record<string, unknown> = {
+                  ...(incoming.custom_data ?? {}),
+                };
+                const mergedRow: ExtendedEvaluation = { ...incoming };
+
+                if (changed.has('attendance')) {
+                  mergedCustom.attendance = getAttendanceStatus(local);
+                }
+                if (changed.has('dictation')) mergedRow.dictation = local.dictation ?? null;
+                if (changed.has('homework')) mergedRow.homework = local.homework ?? null;
+                if (changed.has('reading')) mergedRow.reading = local.reading ?? null;
+                if (changed.has('quiz_score')) mergedRow.quiz_score = local.quiz_score ?? null;
+                if (changed.has('behavior')) mergedRow.behavior = local.behavior ?? 'Committed';
+                if (changed.has('whatsapp_assignment')) {
+                  const wa = getWhatsAppAssignmentValue(local) || null;
+                  mergedRow.whatsapp_assignment = wa;
+                  mergedCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
+                }
+                if (changed.has('extra_points')) {
+                  const extra = getExtraPointsValue(local);
+                  mergedRow.extra_points = extra;
+                  mergedCustom[EXTRA_POINTS_FIELD_KEY] = extra;
+                }
+                if (changed.has('notes')) {
+                  mergedCustom[NOTES_FIELD_KEY] = getNotesValue(local);
+                }
+                for (const key of changed) {
+                  if (key.startsWith('custom:')) {
+                    const colId = key.replace('custom:', '');
+                    mergedCustom[colId] = local.custom_data?.[colId] ?? null;
+                  }
+                }
+
+                mergedRow.custom_data = mergedCustom;
+                mergedList.push(mergedRow);
+              }
+            }
+
+            // Keep any local unsaved rows that haven't appeared in DB yet
+            const incomingIds = new Set(incomingRows.map((r) => r.student_id));
+            for (const local of prev) {
+              if (!incomingIds.has(local.student_id)) {
+                mergedList.push(local);
+              }
+            }
+
+            return mergedList;
+          });
+        }
+
+        await loadAuditLogs(reportId);
+        setLiveBanner(null);
+      } finally {
+        if (showSpinner) setSyncing(false);
+      }
+    },
+    [dirtySessionFields, loadAuditLogs]
+  );
 
   const loadGroups = useCallback(async () => {
     if (!profile?.id) {
@@ -822,6 +957,8 @@ export function TeacherWorkspace() {
       setSelectedReport(null);
       setAuditLogs([]);
       setAllGroupEvaluations([]);
+      setDirtyCells({});
+      setDirtySessionFields(new Set());
       return;
     }
 
@@ -874,9 +1011,14 @@ export function TeacherWorkspace() {
   }, [selectedGroupId, fetchProfilesByIds, loadGroupCumulativeEvaluations]);
 
   useEffect(() => {
+    setDirtyCells({});
+    setDirtySessionFields(new Set());
+    setLiveBanner(null);
+
     if (!selectedReport) {
       setEvaluations([]);
       setAuditLogs([]);
+      setLiveStatus('offline');
       return;
     }
 
@@ -896,7 +1038,140 @@ export function TeacherWorkspace() {
       });
 
     loadAuditLogs(selectedReport.id);
-  }, [selectedReport, loadAuditLogs]);
+  }, [selectedReport?.id, loadAuditLogs]);
+
+  // Supabase Realtime subscription for collaborative editing
+  useEffect(() => {
+    const reportId = selectedReport?.id;
+    if (!reportId) {
+      setLiveStatus('offline');
+      return;
+    }
+
+    setLiveStatus('connecting');
+
+    const channel = supabase
+      .channel(`falcons-report-${reportId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'student_evaluations',
+          filter: `session_report_id=eq.${reportId}`,
+        },
+        (payload) => {
+          const incoming = (payload.new || payload.old) as ExtendedEvaluation | undefined;
+          if (!incoming?.student_id) return;
+
+          if (payload.eventType === 'DELETE') {
+            setEvaluations((prev) => prev.filter((e) => e.student_id !== incoming.student_id));
+            return;
+          }
+
+          const nextRow = payload.new as ExtendedEvaluation;
+          const changedKeys = dirtyCellsRef.current[nextRow.student_id];
+
+          setEvaluations((prev) => {
+            const idx = prev.findIndex((e) => e.student_id === nextRow.student_id);
+            if (idx === -1) return [...prev, nextRow];
+
+            const local = prev[idx];
+            if (!changedKeys || changedKeys.size === 0) {
+              const copy = [...prev];
+              copy[idx] = nextRow;
+              return copy;
+            }
+
+            // Merge incoming columns into local while preserving dirty cells
+            const mergedCustom: Record<string, unknown> = {
+              ...(nextRow.custom_data ?? {}),
+            };
+            const merged: ExtendedEvaluation = { ...nextRow };
+
+            if (changedKeys.has('attendance')) mergedCustom.attendance = getAttendanceStatus(local);
+            if (changedKeys.has('dictation')) merged.dictation = local.dictation ?? null;
+            if (changedKeys.has('homework')) merged.homework = local.homework ?? null;
+            if (changedKeys.has('reading')) merged.reading = local.reading ?? null;
+            if (changedKeys.has('quiz_score')) merged.quiz_score = local.quiz_score ?? null;
+            if (changedKeys.has('behavior')) merged.behavior = local.behavior ?? 'Committed';
+            if (changedKeys.has('whatsapp_assignment')) {
+              const wa = getWhatsAppAssignmentValue(local) || null;
+              merged.whatsapp_assignment = wa;
+              mergedCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
+            }
+            if (changedKeys.has('extra_points')) {
+              const extra = getExtraPointsValue(local);
+              merged.extra_points = extra;
+              mergedCustom[EXTRA_POINTS_FIELD_KEY] = extra;
+            }
+            if (changedKeys.has('notes')) mergedCustom[NOTES_FIELD_KEY] = getNotesValue(local);
+            for (const key of changedKeys) {
+              if (key.startsWith('custom:')) {
+                const colId = key.replace('custom:', '');
+                mergedCustom[colId] = local.custom_data?.[colId] ?? null;
+              }
+            }
+            merged.custom_data = mergedCustom;
+
+            const copy = [...prev];
+            copy[idx] = merged;
+            return copy;
+          });
+
+          setAllGroupEvaluations((prev) => {
+            const idx = prev.findIndex(
+              (e) =>
+                e.session_report_id === nextRow.session_report_id &&
+                e.student_id === nextRow.student_id
+            );
+            if (idx === -1) return [...prev, nextRow];
+            const copy = [...prev];
+            copy[idx] = nextRow;
+            return copy;
+          });
+
+          setLiveBanner('Live updates received from teammates.');
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'sessions',
+          filter: `id=eq.${reportId}`,
+        },
+        (payload) => {
+          const updatedSession = payload.new as ExtendedSessionReport;
+          if (!updatedSession?.id) return;
+
+          setSelectedReport(updatedSession);
+          setSessionReports((prev) =>
+            prev.map((r) => (r.id === updatedSession.id ? updatedSession : r))
+          );
+
+          if (!dirtySessionFields.has('content')) setSessionContent(updatedSession.content ?? '');
+          if (!dirtySessionFields.has('session_homework'))
+            setSessionHomework(updatedSession.session_homework ?? '');
+          if (!dirtySessionFields.has('homework_due_date'))
+            setHomeworkDueDate(updatedSession.homework_due_date ?? '');
+          if (!dirtySessionFields.has('session_material'))
+            setMaterialUrls(parseMaterialUrls(updatedSession.session_material));
+
+          loadAuditLogs(reportId);
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') setLiveStatus('live');
+        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setLiveStatus('offline');
+      });
+
+    return () => {
+      supabase.removeChannel(channel);
+      setLiveStatus('offline');
+    };
+  }, [selectedReport?.id, dirtySessionFields, loadAuditLogs]);
 
   useEffect(() => {
     if (selectedReport) {
@@ -922,7 +1197,7 @@ export function TeacherWorkspace() {
       setQuizMaxScore(100);
       setDictationMaxScore(10);
     }
-  }, [selectedReport]);
+  }, [selectedReport?.id]);
 
   const contributorsList = useMemo(() => {
     if (!selectedReport) return [];
@@ -1234,6 +1509,7 @@ export function TeacherWorkspace() {
 
       let reportId: string;
       const isEditingExisting = Boolean(selectedReport);
+
       const baseSessionPayload = {
         content: sessionContent,
         session_homework: sessionHomework,
@@ -1259,21 +1535,30 @@ export function TeacherWorkspace() {
           .update(sessionPayload)
           .eq('id', selectedReport.id)
           .select()
-          .single();
+          .maybeSingle();
+
         if (error) {
           const { data: fallbackData, error: fallbackErr } = await supabase
             .from('sessions')
             .update(baseSessionPayload)
             .eq('id', selectedReport.id)
             .select()
-            .single();
+            .maybeSingle();
           if (fallbackErr) throw fallbackErr;
-          savedReportRow = {
-            ...(fallbackData as ExtendedSessionReport),
-            homework_due_date: homeworkDueDate.trim() || null,
-          };
+          savedReportRow = fallbackData
+            ? {
+                ...(fallbackData as ExtendedSessionReport),
+                homework_due_date: homeworkDueDate.trim() || null,
+              }
+            : null;
         } else {
-          savedReportRow = data as ExtendedSessionReport;
+          savedReportRow = data as ExtendedSessionReport | null;
+        }
+
+        if (!savedReportRow) {
+          throw new Error(
+            'Could not update session report (0 rows returned). Check RLS policies or refresh the page.'
+          );
         }
         reportId = savedReportRow.id;
         setSelectedReport(savedReportRow);
@@ -1325,60 +1610,133 @@ export function TeacherWorkspace() {
         });
       }
 
-      for (const student of students) {
-        const existing = evaluations.find((e) => e.student_id === student.id);
-        const attendance = getAttendanceStatus(existing);
-        const isAbsent = attendance === 'Absent';
-        const waAssignmentVal = isAbsent ? '' : getWhatsAppAssignmentValue(existing);
-        const extraPtsVal = isAbsent ? 0 : getExtraPointsValue(existing);
+      // Column-level merge for student_evaluations
+      const studentIdsToSave = isEditingExisting
+        ? students
+            .filter((s) => {
+              const changed = dirtyCells[s.id];
+              return changed && changed.size > 0;
+            })
+            .map((s) => s.id)
+        : students.map((s) => s.id);
 
-        const mergedCustomData = {
-          ...(existing?.custom_data ?? {}),
-          attendance,
-          [NOTES_FIELD_KEY]: getNotesValue(existing),
-          [WA_ASSIGNMENT_FIELD_KEY]: waAssignmentVal || null,
-          [EXTRA_POINTS_FIELD_KEY]: extraPtsVal,
-        };
+      if (studentIdsToSave.length > 0) {
+        const { data: latestRows } = await supabase
+          .from('student_evaluations')
+          .select('*')
+          .eq('session_report_id', reportId)
+          .in('student_id', studentIdsToSave);
 
-        const basePayload = {
-          session_report_id: reportId,
-          student_id: student.id,
-          quiz_score: isAbsent ? null : existing?.quiz_score ?? null,
-          dictation: isAbsent ? null : existing?.dictation ?? null,
-          reading: isAbsent ? null : existing?.reading ?? null,
-          homework: isAbsent ? null : existing?.homework ?? null,
-          behavior: isAbsent ? 'Committed' : existing?.behavior ?? 'Committed',
-          custom_data: mergedCustomData,
-        };
+        const latestByStudent = new Map<string, ExtendedEvaluation>(
+          ((latestRows as ExtendedEvaluation[]) || []).map((r) => [r.student_id, r])
+        );
 
-        const extendedPayload = {
-          ...basePayload,
-          whatsapp_assignment: waAssignmentVal || null,
-          extra_points: extraPtsVal,
-        };
+        for (const studentId of studentIdsToSave) {
+          const localEv = evaluations.find((e) => e.student_id === studentId);
+          const latestRow = latestByStudent.get(studentId);
+          const changedKeys = dirtyCells[studentId];
 
-        if (existing?.id) {
-          const { error } = await supabase
-            .from('student_evaluations')
-            .update(extendedPayload)
-            .eq('id', existing.id);
-          if (error) {
-            const { error: fallbackErr } = await supabase
-              .from('student_evaluations')
-              .update(basePayload)
-              .eq('id', existing.id);
-            if (fallbackErr) throw fallbackErr;
+          const baseCustom: Record<string, unknown> = {
+            ...((latestRow?.custom_data as Record<string, unknown> | undefined) ?? {}),
+          };
+
+          const upsertPayload: Record<string, unknown> = {
+            session_report_id: reportId,
+            student_id: studentId,
+          };
+
+          if (!isEditingExisting || !changedKeys) {
+            const attendance = getAttendanceStatus(localEv);
+            const isAbsent = attendance === 'Absent';
+            const waVal = isAbsent ? '' : getWhatsAppAssignmentValue(localEv);
+            const extraVal = isAbsent ? 0 : getExtraPointsValue(localEv);
+
+            baseCustom.attendance = attendance;
+            baseCustom[NOTES_FIELD_KEY] = getNotesValue(localEv);
+            baseCustom[WA_ASSIGNMENT_FIELD_KEY] = waVal || null;
+            baseCustom[EXTRA_POINTS_FIELD_KEY] = extraVal;
+
+            upsertPayload.quiz_score = isAbsent ? null : localEv?.quiz_score ?? null;
+            upsertPayload.dictation = isAbsent ? null : localEv?.dictation ?? null;
+            upsertPayload.reading = isAbsent ? null : localEv?.reading ?? null;
+            upsertPayload.homework = isAbsent ? null : localEv?.homework ?? null;
+            upsertPayload.behavior = isAbsent ? 'Committed' : localEv?.behavior ?? 'Committed';
+            upsertPayload.whatsapp_assignment = waVal || null;
+            upsertPayload.extra_points = extraVal;
+            upsertPayload.custom_data = baseCustom;
+          } else {
+            // Merge ONLY cells changed by this user on top of latest DB row
+            upsertPayload.quiz_score = latestRow?.quiz_score ?? null;
+            upsertPayload.dictation = latestRow?.dictation ?? null;
+            upsertPayload.reading = latestRow?.reading ?? null;
+            upsertPayload.homework = latestRow?.homework ?? null;
+            upsertPayload.behavior = latestRow?.behavior ?? 'Committed';
+            upsertPayload.whatsapp_assignment = latestRow?.whatsapp_assignment ?? null;
+            upsertPayload.extra_points = latestRow?.extra_points ?? 0;
+
+            if (changedKeys.has('attendance')) {
+              const att = getAttendanceStatus(localEv);
+              baseCustom.attendance = att;
+              if (att === 'Absent') {
+                upsertPayload.quiz_score = null;
+                upsertPayload.dictation = null;
+                upsertPayload.reading = null;
+                upsertPayload.homework = null;
+                upsertPayload.behavior = 'Committed';
+                upsertPayload.whatsapp_assignment = null;
+                upsertPayload.extra_points = 0;
+                baseCustom[WA_ASSIGNMENT_FIELD_KEY] = null;
+                baseCustom[EXTRA_POINTS_FIELD_KEY] = 0;
+              }
+            }
+            if (changedKeys.has('dictation')) upsertPayload.dictation = localEv?.dictation ?? null;
+            if (changedKeys.has('homework')) upsertPayload.homework = localEv?.homework ?? null;
+            if (changedKeys.has('reading')) upsertPayload.reading = localEv?.reading ?? null;
+            if (changedKeys.has('quiz_score')) upsertPayload.quiz_score = localEv?.quiz_score ?? null;
+            if (changedKeys.has('behavior'))
+              upsertPayload.behavior = localEv?.behavior ?? 'Committed';
+            if (changedKeys.has('whatsapp_assignment')) {
+              const wa = getWhatsAppAssignmentValue(localEv) || null;
+              upsertPayload.whatsapp_assignment = wa;
+              baseCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
+            }
+            if (changedKeys.has('extra_points')) {
+              const extra = getExtraPointsValue(localEv);
+              upsertPayload.extra_points = extra;
+              baseCustom[EXTRA_POINTS_FIELD_KEY] = extra;
+            }
+            if (changedKeys.has('notes')) {
+              baseCustom[NOTES_FIELD_KEY] = getNotesValue(localEv);
+            }
+            for (const key of changedKeys) {
+              if (key.startsWith('custom:')) {
+                const colId = key.replace('custom:', '');
+                baseCustom[colId] = localEv?.custom_data?.[colId] ?? null;
+              }
+            }
+
+            upsertPayload.custom_data = baseCustom;
           }
-        } else {
-          const { error } = await supabase.from('student_evaluations').insert(extendedPayload);
-          if (error) {
+
+          const { error: upsertErr } = await supabase
+            .from('student_evaluations')
+            .upsert(upsertPayload, { onConflict: 'session_report_id,student_id' });
+
+          if (upsertErr) {
+            const fallbackPayload = { ...upsertPayload };
+            delete fallbackPayload.whatsapp_assignment;
+            delete fallbackPayload.extra_points;
             const { error: fallbackErr } = await supabase
               .from('student_evaluations')
-              .insert(basePayload);
+              .upsert(fallbackPayload, { onConflict: 'session_report_id,student_id' });
             if (fallbackErr) throw fallbackErr;
           }
         }
       }
+
+      // Clear dirty trackers for saved cells/session
+      setDirtyCells({});
+      setDirtySessionFields(new Set());
 
       const { data: reportsData, error: reportsErr } = await supabase
         .from('sessions')
@@ -1408,7 +1766,10 @@ export function TeacherWorkspace() {
 
       await loadAuditLogs(reportId);
 
-      setSaveMsg({ type: 'success', text: 'Session report, points & course progress saved.' });
+      setSaveMsg({
+        type: 'success',
+        text: 'Changes merged & saved. All teammates see the latest report.',
+      });
       setTimeout(() => setSaveMsg(null), 3000);
     } catch (err) {
       setSaveMsg({ type: 'error', text: extractErrorMessage(err, 'Failed to save') });
@@ -1430,6 +1791,8 @@ export function TeacherWorkspace() {
     setDictationMaxScore(10);
     setEvaluations([]);
     setAuditLogs([]);
+    setDirtyCells({});
+    setDirtySessionFields(new Set());
   };
 
   const handleDeleteReport = async () => {
@@ -1501,6 +1864,7 @@ export function TeacherWorkspace() {
   };
 
   const updateEval = (studentId: string, field: keyof Evaluation, value: string | number | null) => {
+    markCellDirty(studentId, String(field));
     const existing = evaluations.find((e) => e.student_id === studentId);
     if (existing) {
       setEvaluations(
@@ -1526,6 +1890,17 @@ export function TeacherWorkspace() {
   };
 
   const updateAttendance = (studentId: string, status: AttendanceStatus) => {
+    markCellDirty(studentId, 'attendance');
+    if (status === 'Absent') {
+      markCellDirty(studentId, 'dictation');
+      markCellDirty(studentId, 'homework');
+      markCellDirty(studentId, 'reading');
+      markCellDirty(studentId, 'quiz_score');
+      markCellDirty(studentId, 'behavior');
+      markCellDirty(studentId, 'whatsapp_assignment');
+      markCellDirty(studentId, 'extra_points');
+    }
+
     const existing = evaluations.find((e) => e.student_id === studentId);
     const nextCustom = {
       ...(existing?.custom_data ?? {}),
@@ -1578,6 +1953,7 @@ export function TeacherWorkspace() {
   };
 
   const updateWhatsAppAssignment = (studentId: string, val: WhatsAppAssignmentStatus | '') => {
+    markCellDirty(studentId, 'whatsapp_assignment');
     const existing = evaluations.find((e) => e.student_id === studentId);
     if (existing) {
       setEvaluations(
@@ -1620,6 +1996,7 @@ export function TeacherWorkspace() {
   };
 
   const updateExtraPoints = (studentId: string, nextExtra: number) => {
+    markCellDirty(studentId, 'extra_points');
     const cleanExtra = Math.trunc(nextExtra);
     const existing = evaluations.find((e) => e.student_id === studentId);
     if (existing) {
@@ -1667,6 +2044,7 @@ export function TeacherWorkspace() {
     colId: string,
     value: string | number | null
   ) => {
+    markCellDirty(studentId, colId === NOTES_FIELD_KEY ? 'notes' : `custom:${colId}`);
     const existing = evaluations.find((e) => e.student_id === studentId);
     if (existing) {
       setEvaluations(
@@ -2316,6 +2694,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
   };
 
   const validMaterialUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
+  const dirtyStudentsCount = Object.values(dirtyCells).filter((set) => set.size > 0).length;
 
   if (loading) {
     return (
@@ -2329,13 +2708,53 @@ Thank you for your continuous follow-up! \u{1F31F}`;
     <div className="p-4 lg:p-6 max-w-7xl mx-auto">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Teacher Workspace</h1>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-2xl font-bold text-slate-900">Teacher Workspace</h1>
+            {selectedReport && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                  liveStatus === 'live'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : liveStatus === 'connecting'
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    liveStatus === 'live'
+                      ? 'bg-emerald-500 animate-pulse'
+                      : liveStatus === 'connecting'
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400'
+                  }`}
+                />
+                {liveStatus === 'live'
+                  ? 'Live Sync'
+                  : liveStatus === 'connecting'
+                  ? 'Connecting...'
+                  : 'Offline'}
+              </span>
+            )}
+          </div>
           <p className="text-slate-500 text-sm mt-1">
             Record session reports, track courses &amp; pacing, and evaluate students with points
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          {selectedReport && (
+            <button
+              type="button"
+              onClick={() => refreshSelectedReportData(selectedReport.id, true)}
+              disabled={syncing}
+              className="px-3 py-2 rounded-lg border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 disabled:opacity-50"
+              title="Sync latest changes from teammates"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+              Sync Now
+            </button>
+          )}
           {selectedGroupId && (
             <button
               onClick={handleNewReport}
@@ -2356,10 +2775,23 @@ Thank you for your continuous follow-up! \u{1F31F}`;
             className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center gap-1.5 shadow-sm"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            Save Report
+            Save Report{dirtyStudentsCount > 0 ? ` (${dirtyStudentsCount})` : ''}
           </button>
         </div>
       </div>
+
+      {liveBanner && (
+        <div className="mb-3 px-3.5 py-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-xs flex items-center justify-between gap-2">
+          <span>{liveBanner}</span>
+          <button
+            type="button"
+            onClick={() => setLiveBanner(null)}
+            className="text-indigo-500 hover:text-indigo-800"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {saveMsg && (
         <div
@@ -2411,7 +2843,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
             <input
               type="date"
               value={reportDate}
-              onChange={(e) => setReportDate(e.target.value)}
+              onChange={(e) => {
+                markSessionDirty('report_date');
+                setReportDate(e.target.value);
+              }}
               disabled={!selectedGroupId}
               className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm font-medium text-slate-800 bg-white focus:border-blue-500 outline-none disabled:bg-slate-50"
             />
@@ -2504,7 +2939,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                 <textarea
                   rows={2}
                   value={sessionContent}
-                  onChange={(e) => setSessionContent(e.target.value)}
+                  onChange={(e) => {
+                    markSessionDirty('content');
+                    setSessionContent(e.target.value);
+                  }}
                   placeholder="Topics covered in this session..."
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-500 outline-none"
                 />
@@ -2517,7 +2955,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                 <textarea
                   rows={2}
                   value={sessionHomework}
-                  onChange={(e) => setSessionHomework(e.target.value)}
+                  onChange={(e) => {
+                    markSessionDirty('session_homework');
+                    setSessionHomework(e.target.value);
+                  }}
                   placeholder="Assigned homework..."
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm focus:border-blue-500 outline-none"
                 />
@@ -2528,7 +2969,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                   <input
                     type="date"
                     value={homeworkDueDate}
-                    onChange={(e) => setHomeworkDueDate(e.target.value)}
+                    onChange={(e) => {
+                      markSessionDirty('homework_due_date');
+                      setHomeworkDueDate(e.target.value);
+                    }}
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:border-blue-500 outline-none"
                   />
                 </div>
@@ -2650,7 +3094,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                     type="number"
                     min={1}
                     value={quizMaxScore}
-                    onChange={(e) => setQuizMaxScore(Math.max(1, Number(e.target.value) || 100))}
+                    onChange={(e) => {
+                      markSessionDirty('quiz_max_score');
+                      setQuizMaxScore(Math.max(1, Number(e.target.value) || 100));
+                    }}
                     className="w-16 px-2 py-1 rounded border border-slate-300 text-slate-800"
                   />
                 </label>
@@ -2661,9 +3108,10 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                     type="number"
                     min={1}
                     value={dictationMaxScore}
-                    onChange={(e) =>
-                      setDictationMaxScore(Math.max(1, Number(e.target.value) || 10))
-                    }
+                    onChange={(e) => {
+                      markSessionDirty('dictation_max_score');
+                      setDictationMaxScore(Math.max(1, Number(e.target.value) || 10));
+                    }}
                     className="w-16 px-2 py-1 rounded border border-slate-300 text-slate-800"
                   />
                 </label>
