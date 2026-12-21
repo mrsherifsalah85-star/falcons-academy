@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, useCallback, useRef, ReactNode } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import type { Profile, Role } from '@/types';
@@ -28,6 +28,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const profileRef = useRef<Profile | null>(null);
+  profileRef.current = profile;
+
+  const fetchingForUserRef = useRef<string | null>(null);
+
   const blockUnauthorized = useCallback(async () => {
     await supabase.auth.signOut();
     setUser(null);
@@ -36,7 +41,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const fetchAndSetProfile = useCallback(
-    async (authUser: User) => {
+    async (authUser: User, options?: { silent?: boolean }) => {
       const userId = authUser.id;
       const userEmail = authUser.email;
 
@@ -45,62 +50,94 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      if (fetchingForUserRef.current === userId && options?.silent) {
+        return;
+      }
+      fetchingForUserRef.current = userId;
+
       const normalizedEmail = userEmail.trim().toLowerCase();
       const isOwnerSuperAdmin = normalizedEmail === SUPER_ADMIN_EMAIL;
 
-      const { data: allowed, error: allowedError } = await supabase
-        .from('authorized_users')
-        .select('role, name, is_active')
-        .eq('email', normalizedEmail)
-        .maybeSingle();
+      try {
+        const { data: allowed, error: allowedError } = await supabase
+          .from('authorized_users')
+          .select('role, name, is_active')
+          .eq('email', normalizedEmail)
+          .maybeSingle();
 
-      if (!isOwnerSuperAdmin) {
-        if (allowedError || !allowed || !allowed.is_active) {
+        // Only block on explicit inactive row; avoid logging out on transient network/RLS hiccups
+        if (!isOwnerSuperAdmin) {
+          if (allowed && allowed.is_active === false) {
+            await blockUnauthorized();
+            return;
+          }
+          if (!allowed && !allowedError && profileRef.current === null) {
+            await blockUnauthorized();
+            return;
+          }
+        } else if (!allowedError && allowed && allowed.is_active === false) {
           await blockUnauthorized();
           return;
         }
-      } else if (!allowedError && allowed && allowed.is_active === false) {
-        await blockUnauthorized();
-        return;
-      }
 
-      const defaultRole: Role =
-        (allowed?.role as Role) || (isOwnerSuperAdmin ? 'super_admin' : 'teacher');
-      const defaultName =
-        allowed?.name || (isOwnerSuperAdmin ? 'Sherif Salah' : normalizedEmail.split('@')[0]);
+        const defaultRole: Role =
+          (allowed?.role as Role) || (isOwnerSuperAdmin ? 'super_admin' : 'teacher');
+        const defaultName =
+          allowed?.name || (isOwnerSuperAdmin ? 'Sherif Salah' : normalizedEmail.split('@')[0]);
 
-      const fallbackProfile: Profile = {
-        id: userId,
-        email: normalizedEmail,
-        role: defaultRole,
-        display_name: defaultName,
-        permissions: {},
-      } as Profile;
+        const fallbackProfile: Profile = {
+          id: userId,
+          email: normalizedEmail,
+          role: defaultRole,
+          display_name: defaultName,
+          permissions: {},
+        } as Profile;
 
-      try {
         const { data, error } = await supabase
           .from('profiles')
           .select('*')
           .eq('id', userId)
           .maybeSingle();
 
+        let nextProfile: Profile;
         if (error || !data) {
-          setProfile(fallbackProfile);
+          nextProfile = fallbackProfile;
         } else {
           const dbProfile = data as Profile;
           const resolvedRole: Role =
             (dbProfile.role as Role) || (allowed?.role as Role) || defaultRole;
-          setProfile({
+          nextProfile = {
             ...fallbackProfile,
             ...dbProfile,
             role: resolvedRole,
             display_name: dbProfile.display_name || allowed?.name || defaultName,
             permissions: resolvedRole === 'sub_admin' ? dbProfile.permissions || {} : {},
-          });
+          };
+        }
+
+        const prev = profileRef.current;
+        const isSameProfile =
+          prev &&
+          prev.id === nextProfile.id &&
+          prev.role === nextProfile.role &&
+          prev.display_name === nextProfile.display_name &&
+          JSON.stringify(prev.permissions || {}) === JSON.stringify(nextProfile.permissions || {});
+
+        if (!isSameProfile) {
+          setProfile(nextProfile);
         }
       } catch {
-        setProfile(fallbackProfile);
+        if (!profileRef.current) {
+          setProfile({
+            id: userId,
+            email: normalizedEmail,
+            role: isOwnerSuperAdmin ? 'super_admin' : 'teacher',
+            display_name: isOwnerSuperAdmin ? 'Sherif Salah' : normalizedEmail.split('@')[0],
+            permissions: {},
+          } as Profile);
+        }
       } finally {
+        fetchingForUserRef.current = null;
         setLoading(false);
       }
     },
@@ -114,7 +151,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!mounted) return;
       if (session?.user) {
         setUser(session.user);
-        fetchAndSetProfile(session.user);
+        fetchAndSetProfile(session.user, { silent: true });
       } else {
         setUser(null);
         setLoading(false);
@@ -123,11 +160,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
       if (session?.user) {
-        setUser(session.user);
-        fetchAndSetProfile(session.user);
+        setUser((prevUser) => (prevUser?.id === session.user.id ? prevUser : session.user));
+        if (event === 'TOKEN_REFRESHED' && profileRef.current?.id === session.user.id) {
+          return;
+        }
+        fetchAndSetProfile(session.user, { silent: true });
       } else {
         setUser(null);
         setProfile(null);
