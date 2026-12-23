@@ -639,8 +639,10 @@ export function TeacherWorkspace() {
       );
 
       if (newCourseSlot === 1) {
+        markSessionDirty('course1_name');
         setCourse1Name(trimmed);
       } else {
+        markSessionDirty('course2_name');
         setCourse2Name(trimmed);
       }
 
@@ -764,10 +766,32 @@ export function TeacherWorkspace() {
       if (!reportId) return;
       if (showSpinner) setSyncing(true);
       try {
-        const [{ data: sessionRow }, { data: evalRows }] = await Promise.all([
+        const [{ data: sessionRow }, { data: evalRows }, { data: groupRow }] = await Promise.all([
           supabase.from('sessions').select('*').eq('id', reportId).maybeSingle(),
           supabase.from('student_evaluations').select('*').eq('session_report_id', reportId),
+          selectedGroupId
+            ? supabase.from('groups').select('*').eq('id', selectedGroupId).maybeSingle()
+            : Promise.resolve({ data: null }),
         ]);
+
+        if (groupRow) {
+          const latestGroup = groupRow as GroupWithCourses;
+          setGroups((prev) =>
+            prev.map((g) => (g.id === latestGroup.id ? { ...g, ...latestGroup } : g))
+          );
+          if (!dirtySessionFields.has('course1_name'))
+            setCourse1Name(latestGroup.course1_name ?? '');
+          if (!dirtySessionFields.has('course1_target') && latestGroup.course1_target != null)
+            setCourse1Target(latestGroup.course1_target);
+          if (!dirtySessionFields.has('course1_start_date'))
+            setCourse1StartDate(latestGroup.course1_start_date ?? '');
+          if (!dirtySessionFields.has('course2_name'))
+            setCourse2Name(latestGroup.course2_name ?? '');
+          if (!dirtySessionFields.has('course2_target') && latestGroup.course2_target != null)
+            setCourse2Target(latestGroup.course2_target);
+          if (!dirtySessionFields.has('course2_start_date'))
+            setCourse2StartDate(latestGroup.course2_start_date ?? '');
+        }
 
         if (sessionRow) {
           const latestSession = sessionRow as ExtendedSessionReport;
@@ -782,6 +806,24 @@ export function TeacherWorkspace() {
             setHomeworkDueDate(latestSession.homework_due_date ?? '');
           if (!dirtySessionFields.has('session_material'))
             setMaterialUrls(parseMaterialUrls(latestSession.session_material));
+          if (!dirtySessionFields.has('report_date') && latestSession.report_date)
+            setReportDate(latestSession.report_date);
+          if (!dirtySessionFields.has('quiz_max_score') && latestSession.quiz_max_score != null)
+            setQuizMaxScore(latestSession.quiz_max_score);
+          if (
+            !dirtySessionFields.has('dictation_max_score') &&
+            latestSession.dictation_max_score != null
+          )
+            setDictationMaxScore(latestSession.dictation_max_score);
+          if (
+            !dirtySessionFields.has('course1_active') &&
+            !dirtySessionFields.has('course2_active')
+          ) {
+            const c1Act = Boolean(latestSession.course1_active);
+            const c2Act = c1Act ? false : Boolean(latestSession.course2_active);
+            setCourse1Active(c1Act);
+            setCourse2Active(c2Act);
+          }
         }
 
         if (evalRows) {
@@ -854,7 +896,7 @@ export function TeacherWorkspace() {
         if (showSpinner) setSyncing(false);
       }
     },
-    [dirtySessionFields, loadAuditLogs]
+    [selectedGroupId, dirtySessionFields, loadAuditLogs]
   );
 
   const loadGroups = useCallback(async () => {
@@ -941,13 +983,15 @@ export function TeacherWorkspace() {
       setCourse2StartDate('');
       return;
     }
-    setCourse1Name(grp.course1_name ?? '');
-    setCourse1Target(grp.course1_target ?? 20);
-    setCourse1StartDate(grp.course1_start_date ?? '');
-    setCourse2Name(grp.course2_name ?? '');
-    setCourse2Target(grp.course2_target ?? 20);
-    setCourse2StartDate(grp.course2_start_date ?? '');
-  }, [selectedGroupId, groups]);
+    if (!dirtySessionFields.has('course1_name')) setCourse1Name(grp.course1_name ?? '');
+    if (!dirtySessionFields.has('course1_target')) setCourse1Target(grp.course1_target ?? 20);
+    if (!dirtySessionFields.has('course1_start_date'))
+      setCourse1StartDate(grp.course1_start_date ?? '');
+    if (!dirtySessionFields.has('course2_name')) setCourse2Name(grp.course2_name ?? '');
+    if (!dirtySessionFields.has('course2_target')) setCourse2Target(grp.course2_target ?? 20);
+    if (!dirtySessionFields.has('course2_start_date'))
+      setCourse2StartDate(grp.course2_start_date ?? '');
+  }, [selectedGroupId, groups, dirtySessionFields]);
 
   useEffect(() => {
     if (!selectedGroupId) {
@@ -1053,137 +1097,212 @@ export function TeacherWorkspace() {
     };
   }, [selectedReport?.id, loadAuditLogs]);
 
-  // Supabase Realtime subscription for collaborative editing
+  // Supabase Realtime subscription for collaborative editing (evaluations + session + group courses)
   useEffect(() => {
     const reportId = selectedReport?.id;
-    if (!reportId) {
+    const groupId = selectedGroupId;
+
+    if (!reportId && !groupId) {
       setLiveStatus('offline');
       return;
     }
 
-    setLiveStatus('connecting');
+    if (reportId) {
+      setLiveStatus('connecting');
+    }
 
-    const channel = supabase
-      .channel(`falcons-report-${reportId}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'student_evaluations',
-          filter: `session_report_id=eq.${reportId}`,
-        },
-        (payload) => {
-          const incoming = (payload.new || payload.old) as ExtendedEvaluation | undefined;
-          if (!incoming?.student_id) return;
+    const channelName = `falcons-collab-${groupId || 'none'}-${reportId || 'none'}`;
+    const channel = supabase.channel(channelName);
 
-          if (payload.eventType === 'DELETE') {
-            setEvaluations((prev) => prev.filter((e) => e.student_id !== incoming.student_id));
-            return;
-          }
+    if (reportId) {
+      channel
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'student_evaluations',
+            filter: `session_report_id=eq.${reportId}`,
+          },
+          (payload) => {
+            const incoming = (payload.new || payload.old) as ExtendedEvaluation | undefined;
+            if (!incoming?.student_id) return;
 
-          const nextRow = payload.new as ExtendedEvaluation;
-          const changedKeys = dirtyCellsRef.current[nextRow.student_id];
+            if (payload.eventType === 'DELETE') {
+              setEvaluations((prev) => prev.filter((e) => e.student_id !== incoming.student_id));
+              return;
+            }
 
-          setEvaluations((prev) => {
-            const idx = prev.findIndex((e) => e.student_id === nextRow.student_id);
-            if (idx === -1) return [...prev, nextRow];
+            const nextRow = payload.new as ExtendedEvaluation;
+            const changedKeys = dirtyCellsRef.current[nextRow.student_id];
 
-            const local = prev[idx];
-            if (!changedKeys || changedKeys.size === 0) {
+            setEvaluations((prev) => {
+              const idx = prev.findIndex((e) => e.student_id === nextRow.student_id);
+              if (idx === -1) return [...prev, nextRow];
+
+              const local = prev[idx];
+              if (!changedKeys || changedKeys.size === 0) {
+                const copy = [...prev];
+                copy[idx] = nextRow;
+                return copy;
+              }
+
+              const mergedCustom: Record<string, unknown> = {
+                ...(nextRow.custom_data ?? {}),
+              };
+              const merged: ExtendedEvaluation = { ...nextRow };
+
+              if (changedKeys.has('attendance')) mergedCustom.attendance = getAttendanceStatus(local);
+              if (changedKeys.has('dictation')) merged.dictation = local.dictation ?? null;
+              if (changedKeys.has('homework')) merged.homework = local.homework ?? null;
+              if (changedKeys.has('reading')) merged.reading = local.reading ?? null;
+              if (changedKeys.has('quiz_score')) merged.quiz_score = local.quiz_score ?? null;
+              if (changedKeys.has('behavior')) merged.behavior = local.behavior ?? 'Committed';
+              if (changedKeys.has('whatsapp_assignment')) {
+                const wa = getWhatsAppAssignmentValue(local) || null;
+                merged.whatsapp_assignment = wa;
+                mergedCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
+              }
+              if (changedKeys.has('extra_points')) {
+                const extra = getExtraPointsValue(local);
+                merged.extra_points = extra;
+                mergedCustom[EXTRA_POINTS_FIELD_KEY] = extra;
+              }
+              if (changedKeys.has('notes')) mergedCustom[NOTES_FIELD_KEY] = getNotesValue(local);
+              for (const key of changedKeys) {
+                if (key.startsWith('custom:')) {
+                  const colId = key.replace('custom:', '');
+                  mergedCustom[colId] = local.custom_data?.[colId] ?? null;
+                }
+              }
+              merged.custom_data = mergedCustom;
+
+              const copy = [...prev];
+              copy[idx] = merged;
+              return copy;
+            });
+
+            setAllGroupEvaluations((prev) => {
+              const idx = prev.findIndex(
+                (e) =>
+                  e.session_report_id === nextRow.session_report_id &&
+                  e.student_id === nextRow.student_id
+              );
+              if (idx === -1) return [...prev, nextRow];
               const copy = [...prev];
               copy[idx] = nextRow;
               return copy;
-            }
+            });
 
-            const mergedCustom: Record<string, unknown> = {
-              ...(nextRow.custom_data ?? {}),
-            };
-            const merged: ExtendedEvaluation = { ...nextRow };
+            setLiveBanner('Live updates received from teammates.');
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'sessions',
+            filter: `id=eq.${reportId}`,
+          },
+          (payload) => {
+            const updatedSession = payload.new as ExtendedSessionReport;
+            if (!updatedSession?.id) return;
 
-            if (changedKeys.has('attendance')) mergedCustom.attendance = getAttendanceStatus(local);
-            if (changedKeys.has('dictation')) merged.dictation = local.dictation ?? null;
-            if (changedKeys.has('homework')) merged.homework = local.homework ?? null;
-            if (changedKeys.has('reading')) merged.reading = local.reading ?? null;
-            if (changedKeys.has('quiz_score')) merged.quiz_score = local.quiz_score ?? null;
-            if (changedKeys.has('behavior')) merged.behavior = local.behavior ?? 'Committed';
-            if (changedKeys.has('whatsapp_assignment')) {
-              const wa = getWhatsAppAssignmentValue(local) || null;
-              merged.whatsapp_assignment = wa;
-              mergedCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
-            }
-            if (changedKeys.has('extra_points')) {
-              const extra = getExtraPointsValue(local);
-              merged.extra_points = extra;
-              mergedCustom[EXTRA_POINTS_FIELD_KEY] = extra;
-            }
-            if (changedKeys.has('notes')) mergedCustom[NOTES_FIELD_KEY] = getNotesValue(local);
-            for (const key of changedKeys) {
-              if (key.startsWith('custom:')) {
-                const colId = key.replace('custom:', '');
-                mergedCustom[colId] = local.custom_data?.[colId] ?? null;
-              }
-            }
-            merged.custom_data = mergedCustom;
-
-            const copy = [...prev];
-            copy[idx] = merged;
-            return copy;
-          });
-
-          setAllGroupEvaluations((prev) => {
-            const idx = prev.findIndex(
-              (e) =>
-                e.session_report_id === nextRow.session_report_id &&
-                e.student_id === nextRow.student_id
+            setSelectedReport(updatedSession);
+            setSessionReports((prev) =>
+              prev.map((r) => (r.id === updatedSession.id ? updatedSession : r))
             );
-            if (idx === -1) return [...prev, nextRow];
-            const copy = [...prev];
-            copy[idx] = nextRow;
-            return copy;
-          });
 
-          setLiveBanner('Live updates received from teammates.');
-        }
-      )
-      .on(
+            if (!dirtySessionFields.has('content')) setSessionContent(updatedSession.content ?? '');
+            if (!dirtySessionFields.has('session_homework'))
+              setSessionHomework(updatedSession.session_homework ?? '');
+            if (!dirtySessionFields.has('homework_due_date'))
+              setHomeworkDueDate(updatedSession.homework_due_date ?? '');
+            if (!dirtySessionFields.has('session_material'))
+              setMaterialUrls(parseMaterialUrls(updatedSession.session_material));
+            if (!dirtySessionFields.has('report_date') && updatedSession.report_date)
+              setReportDate(updatedSession.report_date);
+            if (
+              !dirtySessionFields.has('quiz_max_score') &&
+              updatedSession.quiz_max_score != null
+            ) {
+              setQuizMaxScore(updatedSession.quiz_max_score);
+            }
+            if (
+              !dirtySessionFields.has('dictation_max_score') &&
+              updatedSession.dictation_max_score != null
+            ) {
+              setDictationMaxScore(updatedSession.dictation_max_score);
+            }
+            if (
+              !dirtySessionFields.has('course1_active') &&
+              !dirtySessionFields.has('course2_active')
+            ) {
+              const c1Act = Boolean(updatedSession.course1_active);
+              const c2Act = c1Act ? false : Boolean(updatedSession.course2_active);
+              setCourse1Active(c1Act);
+              setCourse2Active(c2Act);
+            }
+
+            loadAuditLogs(reportId);
+            setLiveBanner('Session settings updated by a teammate.');
+          }
+        );
+    }
+
+    if (groupId) {
+      channel.on(
         'postgres_changes',
         {
           event: 'UPDATE',
           schema: 'public',
-          table: 'sessions',
-          filter: `id=eq.${reportId}`,
+          table: 'groups',
+          filter: `id=eq.${groupId}`,
         },
         (payload) => {
-          const updatedSession = payload.new as ExtendedSessionReport;
-          if (!updatedSession?.id) return;
+          const updatedGroup = payload.new as GroupWithCourses;
+          if (!updatedGroup?.id) return;
 
-          setSelectedReport(updatedSession);
-          setSessionReports((prev) =>
-            prev.map((r) => (r.id === updatedSession.id ? updatedSession : r))
+          setGroups((prev) =>
+            prev.map((g) => (g.id === updatedGroup.id ? { ...g, ...updatedGroup } : g))
           );
 
-          if (!dirtySessionFields.has('content')) setSessionContent(updatedSession.content ?? '');
-          if (!dirtySessionFields.has('session_homework'))
-            setSessionHomework(updatedSession.session_homework ?? '');
-          if (!dirtySessionFields.has('homework_due_date'))
-            setHomeworkDueDate(updatedSession.homework_due_date ?? '');
-          if (!dirtySessionFields.has('session_material'))
-            setMaterialUrls(parseMaterialUrls(updatedSession.session_material));
+          if (!dirtySessionFields.has('course1_name')) {
+            setCourse1Name(updatedGroup.course1_name ?? '');
+          }
+          if (!dirtySessionFields.has('course1_target') && updatedGroup.course1_target != null) {
+            setCourse1Target(updatedGroup.course1_target);
+          }
+          if (!dirtySessionFields.has('course1_start_date')) {
+            setCourse1StartDate(updatedGroup.course1_start_date ?? '');
+          }
+          if (!dirtySessionFields.has('course2_name')) {
+            setCourse2Name(updatedGroup.course2_name ?? '');
+          }
+          if (!dirtySessionFields.has('course2_target') && updatedGroup.course2_target != null) {
+            setCourse2Target(updatedGroup.course2_target);
+          }
+          if (!dirtySessionFields.has('course2_start_date')) {
+            setCourse2StartDate(updatedGroup.course2_start_date ?? '');
+          }
 
-          loadAuditLogs(reportId);
+          setLiveBanner('Course pacing settings updated by a teammate.');
         }
-      )
-      .subscribe((status) => {
-        if (status === 'SUBSCRIBED') setLiveStatus('live');
-        else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setLiveStatus('offline');
-      });
+      );
+    }
+
+    channel.subscribe((status) => {
+      if (!reportId) return;
+      if (status === 'SUBSCRIBED') setLiveStatus('live');
+      else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setLiveStatus('offline');
+    });
 
     return () => {
       supabase.removeChannel(channel);
-      setLiveStatus('offline');
+      if (reportId) setLiveStatus('offline');
     };
-  }, [selectedReport?.id, dirtySessionFields, loadAuditLogs]);
+  }, [selectedReport?.id, selectedGroupId, dirtySessionFields, loadAuditLogs]);
 
   useEffect(() => {
     if (selectedReport) {
@@ -1500,6 +1619,14 @@ export function TeacherWorkspace() {
       const currentGroup = groups.find((g) => g.id === selectedGroupId);
       const effectiveTeacherId = currentGroup?.teacher_id || profile.id;
 
+      const hasDirtyCourseFields =
+        dirtySessionFields.has('course1_name') ||
+        dirtySessionFields.has('course1_target') ||
+        dirtySessionFields.has('course1_start_date') ||
+        dirtySessionFields.has('course2_name') ||
+        dirtySessionFields.has('course2_target') ||
+        dirtySessionFields.has('course2_start_date');
+
       const resolvedC1Start =
         course1StartDate.trim() ||
         courseStats.c1AutoStart ||
@@ -1509,24 +1636,46 @@ export function TeacherWorkspace() {
         courseStats.c2AutoStart ||
         (finalCourse2Active ? reportDate : null);
 
-      const groupCoursePayload = {
-        course1_name: course1Name.trim() || null,
-        course1_target: Math.max(1, Number(course1Target) || 20),
-        course1_start_date: resolvedC1Start || null,
-        course2_name: course2Name.trim() || null,
-        course2_target: Math.max(1, Number(course2Target) || 20),
-        course2_start_date: resolvedC2Start || null,
-      };
+      if (hasDirtyCourseFields) {
+        const { data: latestGroup } = await supabase
+          .from('groups')
+          .select('*')
+          .eq('id', selectedGroupId)
+          .maybeSingle();
 
-      const { error: groupUpdateErr } = await supabase
-        .from('groups')
-        .update(groupCoursePayload)
-        .eq('id', selectedGroupId);
-      if (groupUpdateErr) throw groupUpdateErr;
+        const baseGroup = (latestGroup as GroupWithCourses | null) ?? currentGroup;
 
-      setGroups((prev) =>
-        prev.map((g) => (g.id === selectedGroupId ? { ...g, ...groupCoursePayload } : g))
-      );
+        const groupCoursePayload = {
+          course1_name: dirtySessionFields.has('course1_name')
+            ? course1Name.trim() || null
+            : baseGroup?.course1_name ?? null,
+          course1_target: dirtySessionFields.has('course1_target')
+            ? Math.max(1, Number(course1Target) || 20)
+            : baseGroup?.course1_target ?? 20,
+          course1_start_date: dirtySessionFields.has('course1_start_date')
+            ? resolvedC1Start || null
+            : baseGroup?.course1_start_date ?? null,
+          course2_name: dirtySessionFields.has('course2_name')
+            ? course2Name.trim() || null
+            : baseGroup?.course2_name ?? null,
+          course2_target: dirtySessionFields.has('course2_target')
+            ? Math.max(1, Number(course2Target) || 20)
+            : baseGroup?.course2_target ?? 20,
+          course2_start_date: dirtySessionFields.has('course2_start_date')
+            ? resolvedC2Start || null
+            : baseGroup?.course2_start_date ?? null,
+        };
+
+        const { error: groupUpdateErr } = await supabase
+          .from('groups')
+          .update(groupCoursePayload)
+          .eq('id', selectedGroupId);
+        if (groupUpdateErr) throw groupUpdateErr;
+
+        setGroups((prev) =>
+          prev.map((g) => (g.id === selectedGroupId ? { ...g, ...groupCoursePayload } : g))
+        );
+      }
 
       const activeStatuses = [
         finalCourse1Active ? courseStats.c1Analysis.status : null,
@@ -3092,12 +3241,21 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                 title: 'Row 1 • Course 1',
                 options: course1Options,
                 nameValue: course1Name,
-                onNameChange: setCourse1Name,
+                onNameChange: (val) => {
+                  markSessionDirty('course1_name');
+                  setCourse1Name(val);
+                },
                 targetValue: course1Target,
-                onTargetChange: setCourse1Target,
+                onTargetChange: (val) => {
+                  markSessionDirty('course1_target');
+                  setCourse1Target(val);
+                },
                 actualCount: courseStats.c1Actual,
                 startDateValue: course1StartDate,
-                onStartDateChange: setCourse1StartDate,
+                onStartDateChange: (val) => {
+                  markSessionDirty('course1_start_date');
+                  setCourse1StartDate(val);
+                },
                 autoStartDate: courseStats.c1AutoStart,
                 isActive: course1Active,
                 onToggleActive: handleToggleCourse1Active,
@@ -3109,12 +3267,21 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                 title: 'Row 2 • Course 2',
                 options: course2Options,
                 nameValue: course2Name,
-                onNameChange: setCourse2Name,
+                onNameChange: (val) => {
+                  markSessionDirty('course2_name');
+                  setCourse2Name(val);
+                },
                 targetValue: course2Target,
-                onTargetChange: setCourse2Target,
+                onTargetChange: (val) => {
+                  markSessionDirty('course2_target');
+                  setCourse2Target(val);
+                },
                 actualCount: courseStats.c2Actual,
                 startDateValue: course2StartDate,
-                onStartDateChange: setCourse2StartDate,
+                onStartDateChange: (val) => {
+                  markSessionDirty('course2_start_date');
+                  setCourse2StartDate(val);
+                },
                 autoStartDate: courseStats.c2AutoStart,
                 isActive: course2Active,
                 onToggleActive: handleToggleCourse2Active,
