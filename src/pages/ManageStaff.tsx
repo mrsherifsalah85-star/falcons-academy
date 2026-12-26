@@ -28,6 +28,10 @@ import {
 
 type StaffRole = 'super_admin' | 'sub_admin' | 'teacher';
 
+type StaffProfile = Profile & {
+  branch_id?: string | null;
+};
+
 interface BranchOption {
   id: string;
   name: string;
@@ -150,7 +154,7 @@ async function parseCsvFile(file: File): Promise<ParsedStaffRow[]> {
 
 export function ManageStaff() {
   const { profile: currentUser } = useAuth();
-  const [staff, setStaff] = useState<Profile[]>([]);
+  const [staff, setStaff] = useState<StaffProfile[]>([]);
   const [branches, setBranches] = useState<BranchOption[]>([]);
   const [groups, setGroups] = useState<GroupOption[]>([]);
   const [assignedCountsByStaff, setAssignedCountsByStaff] = useState<Record<string, number>>({});
@@ -163,13 +167,15 @@ export function ManageStaff() {
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [modalTab, setModalTab] = useState<'single' | 'import'>('single');
-  const [editingProfile, setEditingProfile] = useState<Profile | null>(null);
+  const [editingProfile, setEditingProfile] = useState<StaffProfile | null>(null);
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [role, setRole] = useState<StaffRole>('teacher');
+  const [branchId, setBranchId] = useState<string>('');
   const [permissions, setPermissions] = useState<Record<string, boolean>>({});
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [updatingBranchUserId, setUpdatingBranchUserId] = useState<string | null>(null);
 
   const [resettingUserId, setResettingUserId] = useState<string | null>(null);
 
@@ -195,7 +201,7 @@ export function ManageStaff() {
       supabase.from('assistant_groups').select('assistant_id, group_id'),
     ]);
 
-    setStaff((profilesRes.data as Profile[]) || []);
+    setStaff((profilesRes.data as StaffProfile[]) || []);
     setAuthorized((authorizedRes.data as AuthorizedUser[]) || []);
     setBranches((branchesRes.data as BranchOption[]) || []);
     setGroups((groupsRes.data as GroupOption[]) || []);
@@ -235,7 +241,7 @@ export function ManageStaff() {
     });
   }, [groups, groupBranchFilter, groupSearchQuery, branchNameMap]);
 
-  const handleResetUserAccount = async (p: Profile) => {
+  const handleResetUserAccount = async (p: StaffProfile) => {
     if (
       !confirm(
         `Reset account for ${p.display_name} (${p.email})? Their old login will be cleared so they can set a new password via First-Time Setup.`
@@ -286,6 +292,7 @@ export function ManageStaff() {
     setEmail('');
     setDisplayName('');
     setRole('teacher');
+    setBranchId('');
     setPermissions({});
     setSelectedGroupIds([]);
     setGroupBranchFilter('all');
@@ -418,16 +425,17 @@ export function ManageStaff() {
     }
   };
 
-  const handleEdit = async (p: Profile) => {
+  const handleEdit = async (p: StaffProfile) => {
     setEditingProfile(p);
     setModalTab('single');
     setDisplayName(p.display_name);
     const initialRole: StaffRole =
       p.role === 'super_admin' ? 'super_admin' : p.role === 'sub_admin' ? 'sub_admin' : 'teacher';
     setRole(initialRole);
+    setBranchId(p.branch_id || '');
     setPermissions({ ...p.permissions });
     setSelectedGroupIds([]);
-    setGroupBranchFilter('all');
+    setGroupBranchFilter(p.branch_id || 'all');
     setGroupSearchQuery('');
     setSaveError('');
     setShowModal(true);
@@ -445,14 +453,22 @@ export function ManageStaff() {
 
   const handleSaveEdit = async () => {
     if (!editingProfile) return;
+    if (role === 'sub_admin' && !branchId) {
+      setSaveError('Please select a branch for this Sub Admin (Branch Manager).');
+      return;
+    }
+
     setSaving(true);
     setSaveError('');
     try {
       const normalizedEmail = editingProfile.email.trim().toLowerCase();
-      const updates: Partial<Profile> = {
+      const nextBranchId = role === 'sub_admin' ? branchId || null : null;
+
+      const updates: Partial<StaffProfile> = {
         display_name: displayName.trim(),
         permissions: role === 'sub_admin' ? permissions : {},
         role,
+        branch_id: nextBranchId,
       };
       const { error } = await supabase.from('profiles').update(updates).eq('id', editingProfile.id);
       if (error) throw error;
@@ -474,15 +490,43 @@ export function ManageStaff() {
     }
   };
 
-  const handleRoleChange = async (p: Profile, newRole: StaffRole) => {
+  const handleBranchChange = async (p: StaffProfile, newBranchId: string | null) => {
+    setUpdatingBranchUserId(p.id);
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ branch_id: newBranchId })
+        .eq('id', p.id);
+      if (error) {
+        alert('Failed to update branch: ' + error.message);
+        return;
+      }
+
+      setStaff((prev) =>
+        prev.map((item) => (item.id === p.id ? { ...item, branch_id: newBranchId } : item))
+      );
+    } finally {
+      setUpdatingBranchUserId(null);
+    }
+  };
+
+  const handleRoleChange = async (p: StaffProfile, newRole: StaffRole) => {
     if (newRole === p.role) return;
     if (p.id === currentUser?.id && newRole !== 'super_admin') {
       alert('You cannot demote yourself. Ask another Super Admin to do it.');
       return;
     }
+
     const normalizedEmail = p.email.trim().toLowerCase();
-    const updates: Partial<Profile> = { role: newRole };
+    const defaultBranchId =
+      newRole === 'sub_admin' ? p.branch_id || branches[0]?.id || null : null;
+
+    const updates: Partial<StaffProfile> = {
+      role: newRole,
+      branch_id: defaultBranchId,
+    };
     if (newRole !== 'sub_admin') updates.permissions = {};
+
     const { error } = await supabase.from('profiles').update(updates).eq('id', p.id);
     if (error) {
       alert('Failed to update role: ' + error.message);
@@ -584,7 +628,7 @@ export function ManageStaff() {
     setAuthorized(authorized.filter((u) => u.email !== user.email));
   };
 
-  const handleDelete = async (p: Profile) => {
+  const handleDelete = async (p: StaffProfile) => {
     if (p.id === currentUser?.id) {
       alert('You cannot delete your own account.');
       return;
@@ -781,6 +825,8 @@ export function ManageStaff() {
       <div className="space-y-3">
         {staff.map((p) => {
           const assignedCount = assignedCountsByStaff[p.id] || 0;
+          const currentBranchName = p.branch_id ? branchNameMap.get(p.branch_id) : undefined;
+
           return (
             <div
               key={p.id}
@@ -808,7 +854,7 @@ export function ManageStaff() {
                   <p className="text-xs text-slate-400 truncate">{p.email}</p>
                 </div>
               </div>
-              <div className="flex items-center gap-3 shrink-0 flex-wrap">
+              <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
                 <div className="relative">
                   <select
                     value={p.role}
@@ -827,24 +873,52 @@ export function ManageStaff() {
                   </select>
                   <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 pointer-events-none" />
                 </div>
+
                 {p.role === 'sub_admin' && (
-                  <div className="flex flex-wrap gap-1 justify-end max-w-xs">
-                    <span className="text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-medium inline-flex items-center gap-1">
-                      <Users className="w-3 h-3" />
-                      {assignedCount} {assignedCount === 1 ? 'group' : 'groups'}
-                    </span>
-                    {Object.entries(p.permissions)
-                      .filter(([, v]) => v)
-                      .map(([key]) => (
-                        <span
-                          key={key}
-                          className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-500"
-                        >
-                          {ALL_PERMISSIONS.find((perm) => perm.key === key)?.label ?? key}
+                  <>
+                    <div className="relative inline-flex items-center">
+                      <MapPin className="w-3.5 h-3.5 text-amber-600 left-2.5 absolute pointer-events-none" />
+                      <select
+                        value={p.branch_id || ''}
+                        disabled={updatingBranchUserId === p.id}
+                        onChange={(e) => handleBranchChange(p, e.target.value || null)}
+                        className="appearance-none text-xs font-medium pl-7 pr-7 py-1.5 rounded-full border border-amber-200 bg-amber-50/70 text-amber-900 cursor-pointer outline-none disabled:opacity-60"
+                        title="Branch Manager assignment"
+                      >
+                        <option value="">Unassigned branch</option>
+                        {branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-amber-600 pointer-events-none" />
+                    </div>
+
+                    <div className="flex flex-wrap gap-1 justify-end max-w-xs">
+                      {currentBranchName && (
+                        <span className="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-medium">
+                          {currentBranchName}
                         </span>
-                      ))}
-                  </div>
+                      )}
+                      <span className="text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-medium inline-flex items-center gap-1">
+                        <Users className="w-3 h-3" />
+                        {assignedCount} {assignedCount === 1 ? 'group' : 'groups'}
+                      </span>
+                      {Object.entries(p.permissions)
+                        .filter(([, v]) => v)
+                        .map(([key]) => (
+                          <span
+                            key={key}
+                            className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-500"
+                          >
+                            {ALL_PERMISSIONS.find((perm) => perm.key === key)?.label ?? key}
+                          </span>
+                        ))}
+                    </div>
+                  </>
                 )}
+
                 <div className="flex gap-1">
                   {currentUser?.role === 'super_admin' && p.id !== currentUser?.id && (
                     <button
@@ -1069,7 +1143,11 @@ export function ManageStaff() {
                     <label className="block text-sm font-medium text-slate-700 mb-1">Role</label>
                     <select
                       value={role}
-                      onChange={(e) => setRole(e.target.value as StaffRole)}
+                      onChange={(e) => {
+                        const nextRole = e.target.value as StaffRole;
+                        setRole(nextRole);
+                        if (nextRole !== 'sub_admin') setBranchId('');
+                      }}
                       className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-700 bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
                     >
                       <option value="teacher">Teacher</option>
@@ -1080,6 +1158,24 @@ export function ManageStaff() {
 
                   {role === 'sub_admin' && (
                     <>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-700 mb-1">
+                          Assigned Branch (Branch Manager)
+                        </label>
+                        <select
+                          value={branchId}
+                          onChange={(e) => setBranchId(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-700 bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
+                        >
+                          <option value="">Select branch...</option>
+                          {branches.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
                       <div>
                         <label className="block text-sm font-medium text-slate-700 mb-2">
                           Permissions
