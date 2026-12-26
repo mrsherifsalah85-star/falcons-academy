@@ -453,10 +453,6 @@ export function ManageStaff() {
 
   const handleSaveEdit = async () => {
     if (!editingProfile) return;
-    if (role === 'sub_admin' && !branchId) {
-      setSaveError('Please select a branch for this Sub Admin (Branch Manager).');
-      return;
-    }
 
     setSaving(true);
     setSaveError('');
@@ -518,12 +514,11 @@ export function ManageStaff() {
     }
 
     const normalizedEmail = p.email.trim().toLowerCase();
-    const defaultBranchId =
-      newRole === 'sub_admin' ? p.branch_id || branches[0]?.id || null : null;
+    const nextBranchId = newRole === 'sub_admin' ? p.branch_id || null : null;
 
     const updates: Partial<StaffProfile> = {
       role: newRole,
-      branch_id: defaultBranchId,
+      branch_id: nextBranchId,
     };
     if (newRole !== 'sub_admin') updates.permissions = {};
 
@@ -1160,14 +1155,14 @@ export function ManageStaff() {
                     <>
                       <div>
                         <label className="block text-sm font-medium text-slate-700 mb-1">
-                          Assigned Branch (Branch Manager)
+                          Assigned Branch (Optional — Branch Managers only)
                         </label>
                         <select
                           value={branchId}
                           onChange={(e) => setBranchId(e.target.value)}
                           className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-sm text-slate-700 bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 outline-none"
                         >
-                          <option value="">Select branch...</option>
+                          <option value="">No fixed branch (Assistant)</option>
                           {branches.map((b) => (
                             <option key={b.id} value={b.id}>
                               {b.name}
