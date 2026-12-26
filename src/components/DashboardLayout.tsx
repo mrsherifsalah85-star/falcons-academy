@@ -33,10 +33,14 @@ const NAV_ITEMS: NavItem[] = [
 export function DashboardLayout({
   activeView,
   onNavigate,
+  upcomingExamsCount = 0,
+  urgentExamsCount = 0,
   children,
 }: {
   activeView: string;
   onNavigate: (view: string) => void;
+  upcomingExamsCount?: number;
+  urgentExamsCount?: number;
   children: ReactNode;
 }) {
   const { profile } = useAuth();
@@ -111,6 +115,9 @@ export function DashboardLayout({
           {visibleItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeView === item.key;
+            const showExamBadge = item.key === 'workspace' && upcomingExamsCount > 0;
+            const isUrgent = urgentExamsCount > 0;
+
             return (
               <button
                 key={item.key}
@@ -123,6 +130,27 @@ export function DashboardLayout({
               >
                 <Icon className="w-5 h-5 shrink-0" />
                 <span className="truncate">{item.label}</span>
+                {showExamBadge && (
+                  <span
+                    title={
+                      isUrgent
+                        ? `${upcomingExamsCount} upcoming exams (${urgentExamsCount} within 3 days)`
+                        : `${upcomingExamsCount} upcoming exams (within 14 days)`
+                    }
+                    className={`ml-auto inline-flex items-center gap-1 text-xs font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                      isActive
+                        ? isUrgent
+                          ? 'bg-red-500 text-white'
+                          : 'bg-white/20 text-white'
+                        : isUrgent
+                          ? 'bg-red-500/20 text-red-300 border border-red-500/40'
+                          : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    }`}
+                  >
+                    {upcomingExamsCount}
+                    {isUrgent && <span className="w-1.5 h-1.5 rounded-full bg-current" />}
+                  </span>
+                )}
               </button>
             );
           })}
