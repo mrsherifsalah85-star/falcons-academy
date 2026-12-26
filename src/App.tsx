@@ -1,115 +1,155 @@
+import { useAuth } from '@/context/AuthContext';
+import { Login } from '@/components/Login';
+import { DashboardLayout } from '@/components/DashboardLayout';
+import { Dashboard } from '@/pages/Dashboard';
+import { TeacherWorkspace } from '@/pages/TeacherWorkspace';
+import { ManageGroups } from '@/pages/ManageGroups';
+import { ManageStaff } from '@/pages/ManageStaff';
+import { StudentProgress } from '@/pages/StudentProgress';
+import { useUpcomingExamsCount } from '@/hooks/useUpcomingExamsCount';
+import { Loader2, RefreshCw, LogOut } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
-import { supabase } from '@/lib/supabase';
 
-interface ProfileForExams {
-  id?: string | null;
-  role?: string | null;
-  permissions?: Record<string, unknown> | null;
-}
+function App() {
+  const { user, profile, loading, signOut } = useAuth();
+  const [activeView, setActiveView] = useState('dashboard');
+  const { upcomingCount, urgentCount } = useUpcomingExamsCount(profile, 14);
 
-export function useUpcomingExamsCount(profile?: ProfileForExams | null, daysWindow = 14) {
-  const [upcomingCount, setUpcomingCount] = useState(0);
-  const [urgentCount, setUrgentCount] = useState(0);
+  const canAccess = useCallback(
+    (view: string): boolean => {
+      if (!profile) return false;
+      if (profile.role === 'super_admin') return true;
+      if (profile.role === 'teacher') return view === 'workspace' || view === 'progress';
 
-  const profileId = profile?.id ?? null;
-  const role = profile?.role ?? null;
-  const perms = profile?.permissions ?? {};
-  const viewAllGroups = Boolean(perms['view_all_groups']);
-  const viewDashboard = Boolean(perms['view_dashboard']);
-  const viewTeacherWorkspace = Boolean(perms['view_teacher_workspace']);
-
-  const refreshCounts = useCallback(
-    async (isCancelled?: () => boolean) => {
-      const safeSet = (upcoming: number, urgent: number) => {
-        if (!isCancelled?.()) {
-          setUpcomingCount(upcoming);
-          setUrgentCount(urgent);
-        }
-      };
-
-      if (!profileId) {
-        safeSet(0, 0);
-        return;
-      }
-
-      try {
-        const isAdminView =
-          role === 'super_admin' ||
-          viewAllGroups ||
-          viewDashboard ||
-          viewTeacherWorkspace;
-
-        let allowedGroupIds: string[] | null = null;
-
-        if (!isAdminView) {
-          if (role === 'teacher') {
-            const { data: teacherGroups, error } = await supabase
-              .from('groups')
-              .select('id')
-              .eq('teacher_id', profileId);
-            if (error) throw error;
-            allowedGroupIds = (teacherGroups || []).map((g) => String(g.id));
-          } else {
-            const { data: assignedGroups, error } = await supabase
-              .from('assistant_groups')
-              .select('group_id')
-              .eq('assistant_id', profileId);
-            if (error) throw error;
-            allowedGroupIds = (assignedGroups || []).map((g) => String(g.group_id));
-          }
-
-          if (allowedGroupIds.length === 0) {
-            safeSet(0, 0);
-            return;
-          }
-        }
-
-        let query = supabase.from('exams').select('id, group_id, exam_date');
-        if (allowedGroupIds !== null) {
-          query = query.in('group_id', allowedGroupIds);
-        }
-
-        const { data, error } = await query;
-        if (error || !Array.isArray(data)) {
-          safeSet(0, 0);
-          return;
-        }
-
-        const now = new Date();
-        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-
-        let upcoming = 0;
-        let urgent = 0;
-
-        for (const ex of data as Array<{ exam_date?: string | null }>) {
-          if (!ex?.exam_date) continue;
-          const raw = String(ex.exam_date);
-          const cleanDate = raw.includes('T') ? raw.split('T')[0] : raw;
-          const examDay = new Date(`${cleanDate}T00:00:00`).getTime();
-          if (Number.isNaN(examDay)) continue;
-
-          const daysUntil = Math.round((examDay - startOfToday) / (1000 * 60 * 60 * 24));
-          if (daysUntil >= 0 && daysUntil <= daysWindow) {
-            upcoming += 1;
-            if (daysUntil <= 3) urgent += 1;
-          }
-        }
-
-        safeSet(upcoming, urgent);
-      } catch {
-        safeSet(0, 0);
+      const perms = profile.permissions || {};
+      switch (view) {
+        case 'dashboard':
+          return !!perms['view_dashboard'];
+        case 'workspace':
+          return !!perms['view_teacher_workspace'];
+        case 'progress':
+          return (
+            !!perms['view_teacher_workspace'] ||
+            !!perms['manage_students'] ||
+            !!perms['manage_exams'] ||
+            !!perms['manage_groups']
+          );
+        case 'groups':
+          return (
+            !!perms['manage_groups'] ||
+            !!perms['manage_students'] ||
+            !!perms['manage_exams'] ||
+            !!perms['view_all_groups']
+          );
+        case 'staff':
+          return !!perms['manage_staff'];
+        default:
+          return false;
       }
     },
-    [profileId, role, viewAllGroups, viewDashboard, viewTeacherWorkspace, daysWindow]
+    [profile]
   );
 
   useEffect(() => {
-    let cancelled = false;
-    refreshCounts(() => cancelled);
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshCounts]);
+    if (!profile) return;
+    if (profile.role === 'teacher') {
+      setActiveView('workspace');
+      return;
+    }
+    if (profile.role === 'super_admin') {
+      setActiveView((prev) => (canAccess(prev) ? prev : 'dashboard'));
+      return;
+    }
 
-  return { upcomingCount, urgentCount, refreshCounts };
+    setActiveView((prev) => {
+      if (canAccess(prev)) return prev;
+      const orderedViews = ['dashboard', 'workspace', 'groups', 'progress', 'staff'];
+      const firstAllowed = orderedViews.find((v) => canAccess(v));
+      return firstAllowed || 'workspace';
+    });
+  }, [profile, canAccess]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Login />;
+  }
+
+  if (!profile) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-lg p-6 text-center space-y-4">
+          <h2 className="text-lg font-semibold text-slate-800">
+            Setting up your profile...
+          </h2>
+          <p className="text-sm text-slate-500">
+            Your account is signed in, but your profile data could not be loaded yet.
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white text-sm font-medium hover:bg-blue-700 inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Reload
+            </button>
+            {signOut && (
+              <button
+                type="button"
+                onClick={() => signOut()}
+                className="px-4 py-2 rounded-lg bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200 inline-flex items-center gap-1.5"
+              >
+                <LogOut className="w-4 h-4" />
+                Sign Out
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const renderView = () => {
+    if (!canAccess(activeView)) {
+      return (
+        <div className="p-8 text-center text-slate-500">
+          You do not have access to this section.
+        </div>
+      );
+    }
+    switch (activeView) {
+      case 'dashboard':
+        return <Dashboard />;
+      case 'workspace':
+        return <TeacherWorkspace />;
+      case 'groups':
+        return <ManageGroups />;
+      case 'progress':
+        return <StudentProgress />;
+      case 'staff':
+        return <ManageStaff />;
+      default:
+        return <Dashboard />;
+    }
+  };
+
+  return (
+    <DashboardLayout
+      activeView={activeView}
+      onNavigate={setActiveView}
+      upcomingExamsCount={upcomingCount}
+      urgentExamsCount={urgentCount}
+    >
+      {renderView()}
+    </DashboardLayout>
+  );
 }
+
+export default App;
