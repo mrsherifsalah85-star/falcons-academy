@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { supabase } from '@/lib/supabase';
-import type { Group, Student, SessionReport, Evaluation, CustomColumn } from '@/types';
+import type { Group, Student, SessionReport, Evaluation, CustomColumn, Exam } from '@/types';
 import {
   ChevronDown,
   Plus,
@@ -483,6 +483,7 @@ export function TeacherWorkspace() {
   const [profilesMap, setProfilesMap] = useState<Record<string, string>>({});
   const [selectedGroupId, setSelectedGroupId] = useState<string>('');
   const [students, setStudents] = useState<Student[]>([]);
+  const [groupExams, setGroupExams] = useState<Exam[]>([]);
   const [sessionReports, setSessionReports] = useState<ExtendedSessionReport[]>([]);
   const [selectedReport, setSelectedReport] = useState<ExtendedSessionReport | null>(null);
   const [auditLogs, setAuditLogs] = useState<SessionAuditLogEntry[]>([]);
@@ -521,7 +522,6 @@ export function TeacherWorkspace() {
   const [customColumns, setCustomColumns] = useState<CustomColumn[]>([]);
   const [shareConfig, setShareConfig] = useState<ShareConfigState>(DEFAULT_SHARE_CONFIG);
 
-  // Dirty tracking per student & field key for column-level merge
   const [dirtyCells, setDirtyCells] = useState<DirtyCellMap>({});
   const dirtyCellsRef = useRef<DirtyCellMap>({});
   dirtyCellsRef.current = dirtyCells;
@@ -564,6 +564,22 @@ export function TeacherWorkspace() {
     });
   }, []);
 
+  const loadGroupExams = useCallback(async (groupId: string) => {
+    if (!groupId) {
+      setGroupExams([]);
+      return;
+    }
+    const { data, error } = await supabase
+      .from('exams')
+      .select('*')
+      .eq('group_id', groupId)
+      .order('exam_date', { ascending: true });
+
+    if (!error) {
+      setGroupExams((data as Exam[]) || []);
+    }
+  }, []);
+
   useEffect(() => {
     const loadCustomCourses = async () => {
       const { data, error } = await supabase
@@ -602,6 +618,21 @@ export function TeacherWorkspace() {
     const merged = [...DEFAULT_COURSE_2_OPTIONS, ...customCourses.course2];
     return Array.from(new Set(merged));
   }, [customCourses.course2]);
+
+  const upcomingGroupExams = useMemo(() => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+
+    return groupExams
+      .map((ex) => {
+        const cleanDate = ex.exam_date?.includes('T') ? ex.exam_date.split('T')[0] : ex.exam_date;
+        const examDay = new Date(`${cleanDate}T00:00:00`).getTime();
+        const daysUntil = Math.round((examDay - startOfToday) / (1000 * 60 * 60 * 24));
+        return { ...ex, daysUntil };
+      })
+      .filter((ex) => ex.daysUntil >= 0 && ex.daysUntil <= 14)
+      .sort((a, b) => a.daysUntil - b.daysUntil);
+  }, [groupExams]);
 
   const handleOpenAddCourseModal = (slot: 1 | 2) => {
     setNewCourseSlot(slot);
@@ -774,6 +805,10 @@ export function TeacherWorkspace() {
             : Promise.resolve({ data: null }),
         ]);
 
+        if (selectedGroupId) {
+          await loadGroupExams(selectedGroupId);
+        }
+
         if (groupRow) {
           const latestGroup = groupRow as GroupWithCourses;
           setGroups((prev) =>
@@ -896,7 +931,7 @@ export function TeacherWorkspace() {
         if (showSpinner) setSyncing(false);
       }
     },
-    [selectedGroupId, dirtySessionFields, loadAuditLogs]
+    [selectedGroupId, dirtySessionFields, loadAuditLogs, loadGroupExams]
   );
 
   const loadGroups = useCallback(async () => {
@@ -996,6 +1031,7 @@ export function TeacherWorkspace() {
   useEffect(() => {
     if (!selectedGroupId) {
       setStudents([]);
+      setGroupExams([]);
       setCustomColumns([]);
       setSessionReports([]);
       setSelectedReport(null);
@@ -1006,6 +1042,8 @@ export function TeacherWorkspace() {
       setLoadingEvaluations(false);
       return;
     }
+
+    loadGroupExams(selectedGroupId);
 
     supabase
       .from('students')
@@ -1053,7 +1091,7 @@ export function TeacherWorkspace() {
           await fetchProfilesByIds(actorIds.filter((id): id is string => Boolean(id)));
         }
       });
-  }, [selectedGroupId, fetchProfilesByIds, loadGroupCumulativeEvaluations]);
+  }, [selectedGroupId, fetchProfilesByIds, loadGroupCumulativeEvaluations, loadGroupExams]);
 
   useEffect(() => {
     setDirtyCells({});
@@ -1097,7 +1135,7 @@ export function TeacherWorkspace() {
     };
   }, [selectedReport?.id, loadAuditLogs]);
 
-  // Supabase Realtime subscription for collaborative editing (evaluations + session + group courses)
+  // Supabase Realtime subscription for collaborative editing (evaluations + session + group courses + exams)
   useEffect(() => {
     const reportId = selectedReport?.id;
     const groupId = selectedGroupId;
@@ -1252,44 +1290,58 @@ export function TeacherWorkspace() {
     }
 
     if (groupId) {
-      channel.on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'groups',
-          filter: `id=eq.${groupId}`,
-        },
-        (payload) => {
-          const updatedGroup = payload.new as GroupWithCourses;
-          if (!updatedGroup?.id) return;
+      channel
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'groups',
+            filter: `id=eq.${groupId}`,
+          },
+          (payload) => {
+            const updatedGroup = payload.new as GroupWithCourses;
+            if (!updatedGroup?.id) return;
 
-          setGroups((prev) =>
-            prev.map((g) => (g.id === updatedGroup.id ? { ...g, ...updatedGroup } : g))
-          );
+            setGroups((prev) =>
+              prev.map((g) => (g.id === updatedGroup.id ? { ...g, ...updatedGroup } : g))
+            );
 
-          if (!dirtySessionFields.has('course1_name')) {
-            setCourse1Name(updatedGroup.course1_name ?? '');
-          }
-          if (!dirtySessionFields.has('course1_target') && updatedGroup.course1_target != null) {
-            setCourse1Target(updatedGroup.course1_target);
-          }
-          if (!dirtySessionFields.has('course1_start_date')) {
-            setCourse1StartDate(updatedGroup.course1_start_date ?? '');
-          }
-          if (!dirtySessionFields.has('course2_name')) {
-            setCourse2Name(updatedGroup.course2_name ?? '');
-          }
-          if (!dirtySessionFields.has('course2_target') && updatedGroup.course2_target != null) {
-            setCourse2Target(updatedGroup.course2_target);
-          }
-          if (!dirtySessionFields.has('course2_start_date')) {
-            setCourse2StartDate(updatedGroup.course2_start_date ?? '');
-          }
+            if (!dirtySessionFields.has('course1_name')) {
+              setCourse1Name(updatedGroup.course1_name ?? '');
+            }
+            if (!dirtySessionFields.has('course1_target') && updatedGroup.course1_target != null) {
+              setCourse1Target(updatedGroup.course1_target);
+            }
+            if (!dirtySessionFields.has('course1_start_date')) {
+              setCourse1StartDate(updatedGroup.course1_start_date ?? '');
+            }
+            if (!dirtySessionFields.has('course2_name')) {
+              setCourse2Name(updatedGroup.course2_name ?? '');
+            }
+            if (!dirtySessionFields.has('course2_target') && updatedGroup.course2_target != null) {
+              setCourse2Target(updatedGroup.course2_target);
+            }
+            if (!dirtySessionFields.has('course2_start_date')) {
+              setCourse2StartDate(updatedGroup.course2_start_date ?? '');
+            }
 
-          setLiveBanner('Course pacing settings updated by a teammate.');
-        }
-      );
+            setLiveBanner('Course pacing settings updated by a teammate.');
+          }
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'exams',
+            filter: `group_id=eq.${groupId}`,
+          },
+          () => {
+            loadGroupExams(groupId);
+            setLiveBanner('Group exam schedule updated.');
+          }
+        );
     }
 
     channel.subscribe((status) => {
@@ -1302,7 +1354,7 @@ export function TeacherWorkspace() {
       supabase.removeChannel(channel);
       if (reportId) setLiveStatus('offline');
     };
-  }, [selectedReport?.id, selectedGroupId, dirtySessionFields, loadAuditLogs]);
+  }, [selectedReport?.id, selectedGroupId, dirtySessionFields, loadAuditLogs, loadGroupExams]);
 
   useEffect(() => {
     if (selectedReport) {
@@ -1790,7 +1842,6 @@ export function TeacherWorkspace() {
         });
       }
 
-      // Column-level merge for student_evaluations
       const studentIdsToSave = isEditingExisting
         ? students
             .filter((s) => {
@@ -2354,9 +2405,7 @@ export function TeacherWorkspace() {
       ? course2Name.trim() || 'Course 2'
       : course1Name.trim() || course2Name.trim() || '';
 
-    const courseLine = activeCourseLabel
-      ? `\n\u{1F4D6} *Course: ${activeCourseLabel}*`
-      : '';
+    const courseLine = activeCourseLabel ? `\n\u{1F4D6} *Course: ${activeCourseLabel}*` : '';
 
     const dateStr = formatEnglishDate(selectedReport.report_date);
     const dueDateStr = formatEnglishDate(homeworkDueDate.trim());
@@ -2376,9 +2425,7 @@ export function TeacherWorkspace() {
     const sections: string[] = [];
 
     if (shareConfig.attendance.enabled && absentStudents.length > 0) {
-      sections.push(
-        `*Absent:*\n${formatBulletLines(absentStudents.map((s) => s.name))}`
-      );
+      sections.push(`*Absent:*\n${formatBulletLines(absentStudents.map((s) => s.name))}`);
     }
 
     if (shareConfig.quiz.enabled) {
@@ -2434,9 +2481,7 @@ export function TeacherWorkspace() {
           .map((item) => item.name);
 
         if (lowQuizNames.length > 0) {
-          sections.push(
-            `*Students Who Need More Study:*\n${formatBulletLines(lowQuizNames)}`
-          );
+          sections.push(`*Students Who Need More Study:*\n${formatBulletLines(lowQuizNames)}`);
         }
       }
     }
@@ -2516,9 +2561,7 @@ export function TeacherWorkspace() {
           .filter((item): item is string => Boolean(item));
 
         if (allWaLines.length > 0) {
-          sections.push(
-            `*WhatsApp Assignment:*\n${formatBulletLines(allWaLines)}`
-          );
+          sections.push(`*WhatsApp Assignment:*\n${formatBulletLines(allWaLines)}`);
         }
       } else {
         const notSentWaNames = presentStudents
@@ -2644,18 +2687,13 @@ export function TeacherWorkspace() {
 
     const topics = sessionContent.trim() || 'No session content recorded yet.';
     const homeworkText = sessionHomework.trim() || 'No homework assigned for this session.';
-    const deadlineLine = dueDateStr
-      ? `\n\n\u23F0 *Homework deadline:* ${dueDateStr}`
-      : '';
+    const deadlineLine = dueDateStr ? `\n\n\u23F0 *Homework deadline:* ${dueDateStr}` : '';
 
     const cleanUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
     const materialLine =
-      cleanUrls.length > 0
-        ? `\n\n\u{1F3A5} *Session Video:*\n${formatBulletLines(cleanUrls)}`
-        : '';
+      cleanUrls.length > 0 ? `\n\n\u{1F3A5} *Session Video:*\n${formatBulletLines(cleanUrls)}` : '';
 
-    const message =
-`\u{1F4DA} *Falcons Academy* \u{1F985}
+    const message = `\u{1F4DA} *Falcons Academy* \u{1F985}
 \u{1F4C5} *Date:* ${dateStr}
 \u{1F465} *Group:* ${groupName}
 \u{1F468}\u200D\u{1F3EB} *Teacher:* ${teacherName}${courseLine}
@@ -2673,9 +2711,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
 
     const encoded = encodeURIComponent(message);
     const phone = whatsappNumber.replace(/\D/g, '');
-    const url = phone
-      ? `https://wa.me/${phone}?text=${encoded}`
-      : `https://wa.me/?text=${encoded}`;
+    const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
     window.open(url, '_blank');
   };
 
@@ -2773,9 +2809,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
           <div className="lg:col-span-4">
             <div className="flex items-center justify-between mb-1">
-              <label className="block text-[11px] font-semibold text-slate-500">
-                {title}
-              </label>
+              <label className="block text-[11px] font-semibold text-slate-500">{title}</label>
               <button
                 type="button"
                 onClick={() => handleOpenAddCourseModal(index)}
@@ -2873,7 +2907,8 @@ Thank you for your continuous follow-up! \u{1F31F}`;
   };
 
   const validMaterialUrls = materialUrls.map((u) => u.trim()).filter(Boolean);
-  const isSaveDisabled = saving || !selectedGroupId || (Boolean(selectedReport) && loadingEvaluations);
+  const isSaveDisabled =
+    saving || !selectedGroupId || (Boolean(selectedReport) && loadingEvaluations);
 
   if (loading) {
     return (
@@ -2992,6 +3027,44 @@ Thank you for your continuous follow-up! \u{1F31F}`;
             <AlertCircle className="w-4 h-4 shrink-0" />
           )}
           <span>{saveMsg.text}</span>
+        </div>
+      )}
+
+      {selectedGroupId && upcomingGroupExams.length > 0 && (
+        <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
+          <div className="flex items-center justify-between gap-2 mb-2">
+            <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+              <Calendar className="w-4 h-4 text-indigo-600" />
+              Upcoming Group Exams ({upcomingGroupExams.length})
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {upcomingGroupExams.map((exam) => (
+              <div
+                key={exam.id}
+                className="px-3 py-1.5 rounded-lg bg-white border border-indigo-200/80 text-xs flex items-center gap-2"
+              >
+                <span className="font-semibold text-slate-900">{exam.title}</span>
+                <span className="text-slate-500">{exam.exam_date}</span>
+                <span className="text-slate-400">/{exam.max_score}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full font-bold ${
+                    exam.daysUntil <= 3
+                      ? 'bg-red-100 text-red-700'
+                      : exam.daysUntil <= 7
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-indigo-100 text-indigo-800'
+                  }`}
+                >
+                  {exam.daysUntil === 0
+                    ? 'Today'
+                    : exam.daysUntil === 1
+                    ? 'Tomorrow'
+                    : `In ${exam.daysUntil}d`}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -3816,9 +3889,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Course Slot
-                </label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Course Slot</label>
                 <select
                   value={newCourseSlot}
                   onChange={(e) => setNewCourseSlot(Number(e.target.value) === 2 ? 2 : 1)}
@@ -3830,9 +3901,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">
-                  Course Name
-                </label>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Course Name</label>
                 <input
                   type="text"
                   value={newCourseName}
@@ -3912,9 +3981,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                 <label className="block text-xs font-medium text-slate-600 mb-1">Type</label>
                 <select
                   value={newColumnType}
-                  onChange={(e) =>
-                    setNewColumnType(e.target.value as CustomColumn['column_type'])
-                  }
+                  onChange={(e) => setNewColumnType(e.target.value as CustomColumn['column_type'])}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white"
                 >
                   <option value="text">Text</option>
