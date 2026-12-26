@@ -100,6 +100,7 @@ interface ExtendedSessionReport extends SessionReport {
   session_material?: string | null;
   course1_active?: boolean | null;
   course2_active?: boolean | null;
+  share_config?: Partial<ShareConfigState> | null;
   created_by?: string | null;
   updated_by?: string | null;
 }
@@ -157,6 +158,57 @@ const DEFAULT_SHARE_CONFIG: ShareConfigState = {
   notes: { enabled: true, mode: 'alerts' },
   custom: {},
 };
+
+function normalizeShareConfig(
+  raw: unknown,
+  customCols: CustomColumn[] = []
+): ShareConfigState {
+  const src =
+    typeof raw === 'object' && raw !== null
+      ? (raw as Partial<ShareConfigState>)
+      : {};
+
+  const pickField = (key: BuiltinShareKey): FieldShareConfig => {
+    const item = src[key];
+    const fallback = DEFAULT_SHARE_CONFIG[key];
+    return {
+      enabled: typeof item?.enabled === 'boolean' ? item.enabled : fallback.enabled,
+      mode: item?.mode === 'all' || item?.mode === 'alerts' ? item.mode : fallback.mode,
+    };
+  };
+
+  const nextCustom: Record<string, FieldShareConfig> = {};
+  const rawCustom =
+    typeof src.custom === 'object' && src.custom !== null ? src.custom : {};
+
+  for (const col of customCols) {
+    const item = rawCustom[col.id];
+    nextCustom[col.id] = {
+      enabled: typeof item?.enabled === 'boolean' ? item.enabled : DEFAULT_FIELD_CONFIG.enabled,
+      mode: item?.mode === 'all' || item?.mode === 'alerts' ? item.mode : DEFAULT_FIELD_CONFIG.mode,
+    };
+  }
+
+  for (const [colId, item] of Object.entries(rawCustom)) {
+    if (nextCustom[colId]) continue;
+    nextCustom[colId] = {
+      enabled: typeof item?.enabled === 'boolean' ? item.enabled : DEFAULT_FIELD_CONFIG.enabled,
+      mode: item?.mode === 'all' || item?.mode === 'alerts' ? item.mode : DEFAULT_FIELD_CONFIG.mode,
+    };
+  }
+
+  return {
+    attendance: pickField('attendance'),
+    dictation: pickField('dictation'),
+    homework: pickField('homework'),
+    reading: pickField('reading'),
+    quiz: pickField('quiz'),
+    behavior: pickField('behavior'),
+    whatsappAssignment: pickField('whatsappAssignment'),
+    notes: pickField('notes'),
+    custom: nextCustom,
+  };
+}
 
 function parseMaterialUrls(raw?: string | null): string[] {
   const trimmed = (raw ?? '').trim();
@@ -859,6 +911,9 @@ export function TeacherWorkspace() {
             setCourse1Active(c1Act);
             setCourse2Active(c2Act);
           }
+          if (!dirtySessionFields.has('share_config')) {
+            setShareConfig(normalizeShareConfig(latestSession.share_config, customColumns));
+          }
         }
 
         if (evalRows) {
@@ -931,7 +986,7 @@ export function TeacherWorkspace() {
         if (showSpinner) setSyncing(false);
       }
     },
-    [selectedGroupId, dirtySessionFields, loadAuditLogs, loadGroupExams]
+    [selectedGroupId, dirtySessionFields, customColumns, loadAuditLogs, loadGroupExams]
   );
 
   const loadGroups = useCallback(async () => {
@@ -1282,6 +1337,9 @@ export function TeacherWorkspace() {
               setCourse1Active(c1Act);
               setCourse2Active(c2Act);
             }
+            if (!dirtySessionFields.has('share_config')) {
+              setShareConfig(normalizeShareConfig(updatedSession.share_config, customColumns));
+            }
 
             loadAuditLogs(reportId);
             setLiveBanner('Session settings updated by a teammate.');
@@ -1354,7 +1412,14 @@ export function TeacherWorkspace() {
       supabase.removeChannel(channel);
       if (reportId) setLiveStatus('offline');
     };
-  }, [selectedReport?.id, selectedGroupId, dirtySessionFields, loadAuditLogs, loadGroupExams]);
+  }, [
+    selectedReport?.id,
+    selectedGroupId,
+    dirtySessionFields,
+    customColumns,
+    loadAuditLogs,
+    loadGroupExams,
+  ]);
 
   useEffect(() => {
     if (selectedReport) {
@@ -1369,6 +1434,7 @@ export function TeacherWorkspace() {
       setReportDate(selectedReport.report_date);
       setQuizMaxScore(selectedReport.quiz_max_score ?? 100);
       setDictationMaxScore(selectedReport.dictation_max_score ?? 10);
+      setShareConfig(normalizeShareConfig(selectedReport.share_config, customColumns));
     } else {
       setSessionContent('');
       setSessionHomework('');
@@ -1379,6 +1445,7 @@ export function TeacherWorkspace() {
       setReportDate(new Date().toISOString().split('T')[0]);
       setQuizMaxScore(100);
       setDictationMaxScore(10);
+      setShareConfig(normalizeShareConfig(null, customColumns));
     }
   }, [selectedReport?.id]);
 
@@ -1593,6 +1660,7 @@ export function TeacherWorkspace() {
   );
 
   const toggleBuiltinEnabled = (key: BuiltinShareKey) => {
+    markSessionDirty('share_config');
     setShareConfig((prev) => ({
       ...prev,
       [key]: { ...prev[key], enabled: !prev[key].enabled },
@@ -1600,6 +1668,7 @@ export function TeacherWorkspace() {
   };
 
   const toggleBuiltinMode = (key: BuiltinShareKey) => {
+    markSessionDirty('share_config');
     setShareConfig((prev) => ({
       ...prev,
       [key]: {
@@ -1610,6 +1679,7 @@ export function TeacherWorkspace() {
   };
 
   const toggleCustomEnabled = (colId: string) => {
+    markSessionDirty('share_config');
     setShareConfig((prev) => {
       const current = prev.custom[colId] ?? { ...DEFAULT_FIELD_CONFIG };
       return {
@@ -1623,6 +1693,7 @@ export function TeacherWorkspace() {
   };
 
   const toggleCustomMode = (colId: string) => {
+    markSessionDirty('share_config');
     setShareConfig((prev) => {
       const current = prev.custom[colId] ?? { ...DEFAULT_FIELD_CONFIG };
       return {
@@ -1758,6 +1829,7 @@ export function TeacherWorkspace() {
       const sessionPayload = {
         ...baseSessionPayload,
         homework_due_date: homeworkDueDate.trim() || null,
+        share_config: shareConfig,
       };
 
       if (selectedReport) {
@@ -1781,6 +1853,7 @@ export function TeacherWorkspace() {
             ? {
                 ...(fallbackData as ExtendedSessionReport),
                 homework_due_date: homeworkDueDate.trim() || null,
+                share_config: shareConfig,
               }
             : null;
         } else {
@@ -1821,6 +1894,7 @@ export function TeacherWorkspace() {
           createdReportRow = {
             ...(fallbackData as ExtendedSessionReport),
             homework_due_date: homeworkDueDate.trim() || null,
+            share_config: shareConfig,
           };
         } else {
           createdReportRow = data as ExtendedSessionReport;
@@ -2018,6 +2092,7 @@ export function TeacherWorkspace() {
     setReportDate(new Date().toISOString().split('T')[0]);
     setQuizMaxScore(100);
     setDictationMaxScore(10);
+    setShareConfig(normalizeShareConfig(null, customColumns));
     setEvaluations([]);
     setAuditLogs([]);
     setDirtyCells({});
@@ -4106,3 +4181,4 @@ Thank you for your continuous follow-up! \u{1F31F}`;
     </div>
   );
 }
+```[cite: 8]
