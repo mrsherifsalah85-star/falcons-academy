@@ -28,6 +28,7 @@ import {
   Sparkles,
   Link2,
   RefreshCw,
+  Pencil,
 } from 'lucide-react';
 
 const ATTENDANCE_OPTIONS = ['Present', 'Absent'] as const;
@@ -2812,6 +2813,46 @@ Thank you for your continuous follow-up! \u{1F31F}`;
     setStudents([...students, data as Student].sort((a, b) => a.name.localeCompare(b.name)));
   };
 
+  const handleEditStudentName = async (student: Student) => {
+    if (!selectedGroupId) return;
+    const nextName = prompt('Edit student name:', student.name);
+    if (nextName === null) return;
+
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      setSaveMsg({ type: 'error', text: 'Student name cannot be empty.' });
+      setTimeout(() => setSaveMsg(null), 3000);
+      return;
+    }
+    if (trimmed.length > 80) {
+      setSaveMsg({ type: 'error', text: 'Student name must be 80 characters or fewer.' });
+      setTimeout(() => setSaveMsg(null), 3000);
+      return;
+    }
+    if (trimmed === student.name) return;
+
+    const { error } = await supabase
+      .from('students')
+      .update({ name: trimmed })
+      .eq('id', student.id);
+
+    if (error) {
+      setSaveMsg({
+        type: 'error',
+        text: extractErrorMessage(error, 'Failed to update student name'),
+      });
+      return;
+    }
+
+    setStudents((prev) =>
+      prev
+        .map((s) => (s.id === student.id ? { ...s, name: trimmed } : s))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    );
+    setSaveMsg({ type: 'success', text: 'Student name updated successfully.' });
+    setTimeout(() => setSaveMsg(null), 2500);
+  };
+
   const handleCleanInvalidStudents = async () => {
     if (!selectedGroupId) return;
     const invalid = students.filter((s) => s.name.trim().length === 0 || s.name.length > 80);
@@ -3513,7 +3554,7 @@ Thank you for your continuous follow-up! \u{1F31F}`;
               <table className="w-full text-sm text-left border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
-                    <th className="py-3 px-4 min-w-[185px] sticky left-0 z-30 bg-slate-50 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                    <th className="py-3 px-4 min-w-[205px] sticky left-0 z-30 bg-slate-50 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
                       Student
                     </th>
                     <th className="py-3 px-3 text-center min-w-[130px]">
@@ -3662,7 +3703,17 @@ Thank you for your continuous follow-up! \u{1F31F}`;
                           <td
                             className={`py-2.5 px-4 font-medium text-slate-800 sticky left-0 z-20 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] ${stickyCellBg}`}
                           >
-                            {st.name}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate">{st.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleEditStudentName(st)}
+                                title={`Edit ${st.name}`}
+                                className="p-1 rounded text-slate-400 hover:text-blue-600 hover:bg-blue-50 transition-colors shrink-0 cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </td>
 
                           <td className="py-2.5 px-3 text-center">
