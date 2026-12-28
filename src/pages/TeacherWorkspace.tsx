@@ -160,6 +160,10 @@ const DEFAULT_SHARE_CONFIG: ShareConfigState = {
   custom: {},
 };
 
+function getDraftStorageKey(groupId: string, reportId?: string | null) {
+  return `falcons_draft_v1:${groupId}:${reportId || 'new'}`;
+}
+
 function normalizeShareConfig(
   raw: unknown,
   customCols: CustomColumn[] = []
@@ -267,6 +271,52 @@ function getExtraPointsValue(ev?: Partial<ExtendedEvaluation> | null): number {
       : ev?.custom_data?.[EXTRA_POINTS_FIELD_KEY];
   const num = Number(raw);
   return Number.isFinite(num) ? Math.trunc(num) : 0;
+}
+
+function mergeEvaluationWithDirty(
+  incoming: ExtendedEvaluation,
+  local: ExtendedEvaluation | undefined,
+  changedKeys: Set<string> | undefined
+): ExtendedEvaluation {
+  if (!local || !changedKeys || changedKeys.size === 0) {
+    return incoming;
+  }
+
+  const mergedCustom: Record<string, unknown> = {
+    ...(incoming.custom_data ?? {}),
+  };
+  const merged: ExtendedEvaluation = { ...incoming };
+
+  if (changedKeys.has('attendance')) {
+    mergedCustom.attendance = getAttendanceStatus(local);
+  }
+  if (changedKeys.has('dictation')) merged.dictation = local.dictation ?? null;
+  if (changedKeys.has('homework')) merged.homework = local.homework ?? null;
+  if (changedKeys.has('reading')) merged.reading = local.reading ?? null;
+  if (changedKeys.has('quiz_score')) merged.quiz_score = local.quiz_score ?? null;
+  if (changedKeys.has('behavior')) merged.behavior = local.behavior ?? 'Committed';
+  if (changedKeys.has('whatsapp_assignment')) {
+    const wa = getWhatsAppAssignmentValue(local) || null;
+    merged.whatsapp_assignment = wa;
+    mergedCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
+  }
+  if (changedKeys.has('extra_points')) {
+    const extra = getExtraPointsValue(local);
+    merged.extra_points = extra;
+    mergedCustom[EXTRA_POINTS_FIELD_KEY] = extra;
+  }
+  if (changedKeys.has('notes')) {
+    mergedCustom[NOTES_FIELD_KEY] = getNotesValue(local);
+  }
+  for (const key of changedKeys) {
+    if (key.startsWith('custom:')) {
+      const colId = key.replace('custom:', '');
+      mergedCustom[colId] = local.custom_data?.[colId] ?? null;
+    }
+  }
+
+  merged.custom_data = mergedCustom;
+  return merged;
 }
 
 function computeTaskPoints(
@@ -546,6 +596,8 @@ export function TeacherWorkspace() {
   const [homeworkDueDate, setHomeworkDueDate] = useState('');
   const [materialUrls, setMaterialUrls] = useState<string[]>(['']);
   const [dirtySessionFields, setDirtySessionFields] = useState<Set<string>>(() => new Set());
+  const dirtySessionFieldsRef = useRef<Set<string>>(dirtySessionFields);
+  dirtySessionFieldsRef.current = dirtySessionFields;
 
   const [customCourses, setCustomCourses] = useState<CustomCourseCatalog>({
     course1: [],
@@ -571,13 +623,22 @@ export function TeacherWorkspace() {
   const [quizMaxScore, setQuizMaxScore] = useState(100);
   const [dictationMaxScore, setDictationMaxScore] = useState(10);
   const [evaluations, setEvaluations] = useState<ExtendedEvaluation[]>([]);
+  const evaluationsRef = useRef<ExtendedEvaluation[]>(evaluations);
+  evaluationsRef.current = evaluations;
+
   const [allGroupEvaluations, setAllGroupEvaluations] = useState<ExtendedEvaluation[]>([]);
   const [customColumns, setCustomColumns] = useState<CustomColumn[]>([]);
+  const customColumnsRef = useRef<CustomColumn[]>(customColumns);
+  customColumnsRef.current = customColumns;
+
   const [shareConfig, setShareConfig] = useState<ShareConfigState>(DEFAULT_SHARE_CONFIG);
 
   const [dirtyCells, setDirtyCells] = useState<DirtyCellMap>({});
   const dirtyCellsRef = useRef<DirtyCellMap>({});
   dirtyCellsRef.current = dirtyCells;
+
+  const selectedGroupIdRef = useRef<string>(selectedGroupId);
+  selectedGroupIdRef.current = selectedGroupId;
 
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'live' | 'offline'>('offline');
   const [liveBanner, setLiveBanner] = useState<string | null>(null);
@@ -600,6 +661,36 @@ export function TeacherWorkspace() {
   const [whatsappMsg, setWhatsappMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  // Persist local drafts for dirty cells as a safety net against network drops
+  useEffect(() => {
+    if (!selectedGroupId) return;
+    const key = getDraftStorageKey(selectedGroupId, selectedReport?.id);
+    const dirtyIds = Object.entries(dirtyCells)
+      .filter(([, set]) => set.size > 0)
+      .map(([id]) => id);
+
+    if (dirtyIds.length === 0) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // Ignore storage quota/privacy errors
+      }
+      return;
+    }
+
+    try {
+      const draftPayload = {
+        savedAt: Date.now(),
+        actorId: profile?.id ?? null,
+        dirtyIds,
+        rows: evaluations.filter((ev) => dirtyIds.includes(ev.student_id)),
+      };
+      localStorage.setItem(key, JSON.stringify(draftPayload));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [dirtyCells, evaluations, selectedGroupId, selectedReport?.id, profile?.id]);
 
   const markCellDirty = useCallback((studentId: string, fieldKey: string) => {
     setDirtyCells((prev) => {
@@ -849,17 +940,22 @@ export function TeacherWorkspace() {
     async (reportId: string, showSpinner = false) => {
       if (!reportId) return;
       if (showSpinner) setSyncing(true);
-      try {
-        const [{ data: sessionRow }, { data: evalRows }, { data: groupRow }] = await Promise.all([
-          supabase.from('sessions').select('*').eq('id', reportId).maybeSingle(),
-          supabase.from('student_evaluations').select('*').eq('session_report_id', reportId),
-          selectedGroupId
-            ? supabase.from('groups').select('*').eq('id', selectedGroupId).maybeSingle()
-            : Promise.resolve({ data: null }),
-        ]);
+      const groupId = selectedGroupIdRef.current;
+      const dirtySess = dirtySessionFieldsRef.current;
+      const cols = customColumnsRef.current;
 
-        if (selectedGroupId) {
-          await loadGroupExams(selectedGroupId);
+      try {
+        const [{ data: sessionRow }, { data: evalRows, error: evalErr }, { data: groupRow }] =
+          await Promise.all([
+            supabase.from('sessions').select('*').eq('id', reportId).maybeSingle(),
+            supabase.from('student_evaluations').select('*').eq('session_report_id', reportId),
+            groupId
+              ? supabase.from('groups').select('*').eq('id', groupId).maybeSingle()
+              : Promise.resolve({ data: null }),
+          ]);
+
+        if (groupId) {
+          await loadGroupExams(groupId);
         }
 
         if (groupRow) {
@@ -867,17 +963,15 @@ export function TeacherWorkspace() {
           setGroups((prev) =>
             prev.map((g) => (g.id === latestGroup.id ? { ...g, ...latestGroup } : g))
           );
-          if (!dirtySessionFields.has('course1_name'))
-            setCourse1Name(latestGroup.course1_name ?? '');
-          if (!dirtySessionFields.has('course1_target') && latestGroup.course1_target != null)
+          if (!dirtySess.has('course1_name')) setCourse1Name(latestGroup.course1_name ?? '');
+          if (!dirtySess.has('course1_target') && latestGroup.course1_target != null)
             setCourse1Target(latestGroup.course1_target);
-          if (!dirtySessionFields.has('course1_start_date'))
+          if (!dirtySess.has('course1_start_date'))
             setCourse1StartDate(latestGroup.course1_start_date ?? '');
-          if (!dirtySessionFields.has('course2_name'))
-            setCourse2Name(latestGroup.course2_name ?? '');
-          if (!dirtySessionFields.has('course2_target') && latestGroup.course2_target != null)
+          if (!dirtySess.has('course2_name')) setCourse2Name(latestGroup.course2_name ?? '');
+          if (!dirtySess.has('course2_target') && latestGroup.course2_target != null)
             setCourse2Target(latestGroup.course2_target);
-          if (!dirtySessionFields.has('course2_start_date'))
+          if (!dirtySess.has('course2_start_date'))
             setCourse2StartDate(latestGroup.course2_start_date ?? '');
         }
 
@@ -887,37 +981,31 @@ export function TeacherWorkspace() {
           setSessionReports((prev) =>
             prev.map((r) => (r.id === latestSession.id ? latestSession : r))
           );
-          if (!dirtySessionFields.has('content')) setSessionContent(latestSession.content ?? '');
-          if (!dirtySessionFields.has('session_homework'))
+          if (!dirtySess.has('content')) setSessionContent(latestSession.content ?? '');
+          if (!dirtySess.has('session_homework'))
             setSessionHomework(latestSession.session_homework ?? '');
-          if (!dirtySessionFields.has('homework_due_date'))
+          if (!dirtySess.has('homework_due_date'))
             setHomeworkDueDate(latestSession.homework_due_date ?? '');
-          if (!dirtySessionFields.has('session_material'))
+          if (!dirtySess.has('session_material'))
             setMaterialUrls(parseMaterialUrls(latestSession.session_material));
-          if (!dirtySessionFields.has('report_date') && latestSession.report_date)
+          if (!dirtySess.has('report_date') && latestSession.report_date)
             setReportDate(latestSession.report_date);
-          if (!dirtySessionFields.has('quiz_max_score') && latestSession.quiz_max_score != null)
+          if (!dirtySess.has('quiz_max_score') && latestSession.quiz_max_score != null)
             setQuizMaxScore(latestSession.quiz_max_score);
-          if (
-            !dirtySessionFields.has('dictation_max_score') &&
-            latestSession.dictation_max_score != null
-          )
+          if (!dirtySess.has('dictation_max_score') && latestSession.dictation_max_score != null)
             setDictationMaxScore(latestSession.dictation_max_score);
-          if (
-            !dirtySessionFields.has('course1_active') &&
-            !dirtySessionFields.has('course2_active')
-          ) {
+          if (!dirtySess.has('course1_active') && !dirtySess.has('course2_active')) {
             const c1Act = Boolean(latestSession.course1_active);
             const c2Act = c1Act ? false : Boolean(latestSession.course2_active);
             setCourse1Active(c1Act);
             setCourse2Active(c2Act);
           }
-          if (!dirtySessionFields.has('share_config')) {
-            setShareConfig(normalizeShareConfig(latestSession.share_config, customColumns));
+          if (!dirtySess.has('share_config')) {
+            setShareConfig(normalizeShareConfig(latestSession.share_config, cols));
           }
         }
 
-        if (evalRows) {
+        if (!evalErr && evalRows) {
           const incomingRows = evalRows as ExtendedEvaluation[];
           const currentDirty = dirtyCellsRef.current;
 
@@ -928,46 +1016,7 @@ export function TeacherWorkspace() {
             for (const incoming of incomingRows) {
               const local = prevMap.get(incoming.student_id);
               const changed = currentDirty[incoming.student_id];
-
-              if (!local || !changed || changed.size === 0) {
-                mergedList.push(incoming);
-              } else {
-                const mergedCustom: Record<string, unknown> = {
-                  ...(incoming.custom_data ?? {}),
-                };
-                const mergedRow: ExtendedEvaluation = { ...incoming };
-
-                if (changed.has('attendance')) {
-                  mergedCustom.attendance = getAttendanceStatus(local);
-                }
-                if (changed.has('dictation')) mergedRow.dictation = local.dictation ?? null;
-                if (changed.has('homework')) mergedRow.homework = local.homework ?? null;
-                if (changed.has('reading')) mergedRow.reading = local.reading ?? null;
-                if (changed.has('quiz_score')) mergedRow.quiz_score = local.quiz_score ?? null;
-                if (changed.has('behavior')) mergedRow.behavior = local.behavior ?? 'Committed';
-                if (changed.has('whatsapp_assignment')) {
-                  const wa = getWhatsAppAssignmentValue(local) || null;
-                  mergedRow.whatsapp_assignment = wa;
-                  mergedCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
-                }
-                if (changed.has('extra_points')) {
-                  const extra = getExtraPointsValue(local);
-                  mergedRow.extra_points = extra;
-                  mergedCustom[EXTRA_POINTS_FIELD_KEY] = extra;
-                }
-                if (changed.has('notes')) {
-                  mergedCustom[NOTES_FIELD_KEY] = getNotesValue(local);
-                }
-                for (const key of changed) {
-                  if (key.startsWith('custom:')) {
-                    const colId = key.replace('custom:', '');
-                    mergedCustom[colId] = local.custom_data?.[colId] ?? null;
-                  }
-                }
-
-                mergedRow.custom_data = mergedCustom;
-                mergedList.push(mergedRow);
-              }
+              mergedList.push(mergeEvaluationWithDirty(incoming, local, changed));
             }
 
             const incomingIds = new Set(incomingRows.map((r) => r.student_id));
@@ -983,11 +1032,18 @@ export function TeacherWorkspace() {
 
         await loadAuditLogs(reportId);
         setLiveBanner(null);
+      } catch (err) {
+        if (showSpinner) {
+          setSaveMsg({
+            type: 'error',
+            text: `Sync failed (local edits kept): ${extractErrorMessage(err, 'Network error')}`,
+          });
+        }
       } finally {
         if (showSpinner) setSyncing(false);
       }
     },
-    [selectedGroupId, dirtySessionFields, customColumns, loadAuditLogs, loadGroupExams]
+    [loadAuditLogs, loadGroupExams]
   );
 
   const loadGroups = useCallback(async () => {
@@ -1074,15 +1130,16 @@ export function TeacherWorkspace() {
       setCourse2StartDate('');
       return;
     }
-    if (!dirtySessionFields.has('course1_name')) setCourse1Name(grp.course1_name ?? '');
-    if (!dirtySessionFields.has('course1_target')) setCourse1Target(grp.course1_target ?? 20);
-    if (!dirtySessionFields.has('course1_start_date'))
+    const dirtySess = dirtySessionFieldsRef.current;
+    if (!dirtySess.has('course1_name')) setCourse1Name(grp.course1_name ?? '');
+    if (!dirtySess.has('course1_target')) setCourse1Target(grp.course1_target ?? 20);
+    if (!dirtySess.has('course1_start_date'))
       setCourse1StartDate(grp.course1_start_date ?? '');
-    if (!dirtySessionFields.has('course2_name')) setCourse2Name(grp.course2_name ?? '');
-    if (!dirtySessionFields.has('course2_target')) setCourse2Target(grp.course2_target ?? 20);
-    if (!dirtySessionFields.has('course2_start_date'))
+    if (!dirtySess.has('course2_name')) setCourse2Name(grp.course2_name ?? '');
+    if (!dirtySess.has('course2_target')) setCourse2Target(grp.course2_target ?? 20);
+    if (!dirtySess.has('course2_start_date'))
       setCourse2StartDate(grp.course2_start_date ?? '');
-  }, [selectedGroupId, groups, dirtySessionFields]);
+  }, [selectedGroupId, groups]);
 
   useEffect(() => {
     if (!selectedGroupId) {
@@ -1191,7 +1248,7 @@ export function TeacherWorkspace() {
     };
   }, [selectedReport?.id, loadAuditLogs]);
 
-  // Supabase Realtime subscription for collaborative editing (evaluations + session + group courses + exams)
+  // Stable Supabase Realtime subscription (does NOT tear down on every keystroke)
   useEffect(() => {
     const reportId = selectedReport?.id;
     const groupId = selectedGroupId;
@@ -1233,44 +1290,7 @@ export function TeacherWorkspace() {
             setEvaluations((prev) => {
               const idx = prev.findIndex((e) => e.student_id === nextRow.student_id);
               if (idx === -1) return [...prev, nextRow];
-
-              const local = prev[idx];
-              if (!changedKeys || changedKeys.size === 0) {
-                const copy = [...prev];
-                copy[idx] = nextRow;
-                return copy;
-              }
-
-              const mergedCustom: Record<string, unknown> = {
-                ...(nextRow.custom_data ?? {}),
-              };
-              const merged: ExtendedEvaluation = { ...nextRow };
-
-              if (changedKeys.has('attendance')) mergedCustom.attendance = getAttendanceStatus(local);
-              if (changedKeys.has('dictation')) merged.dictation = local.dictation ?? null;
-              if (changedKeys.has('homework')) merged.homework = local.homework ?? null;
-              if (changedKeys.has('reading')) merged.reading = local.reading ?? null;
-              if (changedKeys.has('quiz_score')) merged.quiz_score = local.quiz_score ?? null;
-              if (changedKeys.has('behavior')) merged.behavior = local.behavior ?? 'Committed';
-              if (changedKeys.has('whatsapp_assignment')) {
-                const wa = getWhatsAppAssignmentValue(local) || null;
-                merged.whatsapp_assignment = wa;
-                mergedCustom[WA_ASSIGNMENT_FIELD_KEY] = wa;
-              }
-              if (changedKeys.has('extra_points')) {
-                const extra = getExtraPointsValue(local);
-                merged.extra_points = extra;
-                mergedCustom[EXTRA_POINTS_FIELD_KEY] = extra;
-              }
-              if (changedKeys.has('notes')) mergedCustom[NOTES_FIELD_KEY] = getNotesValue(local);
-              for (const key of changedKeys) {
-                if (key.startsWith('custom:')) {
-                  const colId = key.replace('custom:', '');
-                  mergedCustom[colId] = local.custom_data?.[colId] ?? null;
-                }
-              }
-              merged.custom_data = mergedCustom;
-
+              const merged = mergeEvaluationWithDirty(nextRow, prev[idx], changedKeys);
               const copy = [...prev];
               copy[idx] = merged;
               return copy;
@@ -1282,9 +1302,18 @@ export function TeacherWorkspace() {
                   e.session_report_id === nextRow.session_report_id &&
                   e.student_id === nextRow.student_id
               );
-              if (idx === -1) return [...prev, nextRow];
+              const localLive =
+                nextRow.session_report_id === reportId
+                  ? evaluationsRef.current.find((e) => e.student_id === nextRow.student_id)
+                  : undefined;
+              const safeRow =
+                nextRow.session_report_id === reportId
+                  ? mergeEvaluationWithDirty(nextRow, localLive, changedKeys)
+                  : nextRow;
+
+              if (idx === -1) return [...prev, safeRow];
               const copy = [...prev];
-              copy[idx] = nextRow;
+              copy[idx] = safeRow;
               return copy;
             });
 
@@ -1303,43 +1332,40 @@ export function TeacherWorkspace() {
             const updatedSession = payload.new as ExtendedSessionReport;
             if (!updatedSession?.id) return;
 
+            const dirtySess = dirtySessionFieldsRef.current;
+            const cols = customColumnsRef.current;
+
             setSelectedReport(updatedSession);
             setSessionReports((prev) =>
               prev.map((r) => (r.id === updatedSession.id ? updatedSession : r))
             );
 
-            if (!dirtySessionFields.has('content')) setSessionContent(updatedSession.content ?? '');
-            if (!dirtySessionFields.has('session_homework'))
+            if (!dirtySess.has('content')) setSessionContent(updatedSession.content ?? '');
+            if (!dirtySess.has('session_homework'))
               setSessionHomework(updatedSession.session_homework ?? '');
-            if (!dirtySessionFields.has('homework_due_date'))
+            if (!dirtySess.has('homework_due_date'))
               setHomeworkDueDate(updatedSession.homework_due_date ?? '');
-            if (!dirtySessionFields.has('session_material'))
+            if (!dirtySess.has('session_material'))
               setMaterialUrls(parseMaterialUrls(updatedSession.session_material));
-            if (!dirtySessionFields.has('report_date') && updatedSession.report_date)
+            if (!dirtySess.has('report_date') && updatedSession.report_date)
               setReportDate(updatedSession.report_date);
-            if (
-              !dirtySessionFields.has('quiz_max_score') &&
-              updatedSession.quiz_max_score != null
-            ) {
+            if (!dirtySess.has('quiz_max_score') && updatedSession.quiz_max_score != null) {
               setQuizMaxScore(updatedSession.quiz_max_score);
             }
             if (
-              !dirtySessionFields.has('dictation_max_score') &&
+              !dirtySess.has('dictation_max_score') &&
               updatedSession.dictation_max_score != null
             ) {
               setDictationMaxScore(updatedSession.dictation_max_score);
             }
-            if (
-              !dirtySessionFields.has('course1_active') &&
-              !dirtySessionFields.has('course2_active')
-            ) {
+            if (!dirtySess.has('course1_active') && !dirtySess.has('course2_active')) {
               const c1Act = Boolean(updatedSession.course1_active);
               const c2Act = c1Act ? false : Boolean(updatedSession.course2_active);
               setCourse1Active(c1Act);
               setCourse2Active(c2Act);
             }
-            if (!dirtySessionFields.has('share_config')) {
-              setShareConfig(normalizeShareConfig(updatedSession.share_config, customColumns));
+            if (!dirtySess.has('share_config')) {
+              setShareConfig(normalizeShareConfig(updatedSession.share_config, cols));
             }
 
             loadAuditLogs(reportId);
@@ -1362,26 +1388,28 @@ export function TeacherWorkspace() {
             const updatedGroup = payload.new as GroupWithCourses;
             if (!updatedGroup?.id) return;
 
+            const dirtySess = dirtySessionFieldsRef.current;
+
             setGroups((prev) =>
               prev.map((g) => (g.id === updatedGroup.id ? { ...g, ...updatedGroup } : g))
             );
 
-            if (!dirtySessionFields.has('course1_name')) {
+            if (!dirtySess.has('course1_name')) {
               setCourse1Name(updatedGroup.course1_name ?? '');
             }
-            if (!dirtySessionFields.has('course1_target') && updatedGroup.course1_target != null) {
+            if (!dirtySess.has('course1_target') && updatedGroup.course1_target != null) {
               setCourse1Target(updatedGroup.course1_target);
             }
-            if (!dirtySessionFields.has('course1_start_date')) {
+            if (!dirtySess.has('course1_start_date')) {
               setCourse1StartDate(updatedGroup.course1_start_date ?? '');
             }
-            if (!dirtySessionFields.has('course2_name')) {
+            if (!dirtySess.has('course2_name')) {
               setCourse2Name(updatedGroup.course2_name ?? '');
             }
-            if (!dirtySessionFields.has('course2_target') && updatedGroup.course2_target != null) {
+            if (!dirtySess.has('course2_target') && updatedGroup.course2_target != null) {
               setCourse2Target(updatedGroup.course2_target);
             }
-            if (!dirtySessionFields.has('course2_start_date')) {
+            if (!dirtySess.has('course2_start_date')) {
               setCourse2StartDate(updatedGroup.course2_start_date ?? '');
             }
 
@@ -1413,16 +1441,10 @@ export function TeacherWorkspace() {
       supabase.removeChannel(channel);
       if (reportId) setLiveStatus('offline');
     };
-  }, [
-    selectedReport?.id,
-    selectedGroupId,
-    dirtySessionFields,
-    customColumns,
-    loadAuditLogs,
-    loadGroupExams,
-  ]);
+  }, [selectedReport?.id, selectedGroupId, loadAuditLogs, loadGroupExams]);
 
   useEffect(() => {
+    const cols = customColumnsRef.current;
     if (selectedReport) {
       const c1Act = Boolean(selectedReport.course1_active);
       const c2Act = c1Act ? false : Boolean(selectedReport.course2_active);
@@ -1435,7 +1457,7 @@ export function TeacherWorkspace() {
       setReportDate(selectedReport.report_date);
       setQuizMaxScore(selectedReport.quiz_max_score ?? 100);
       setDictationMaxScore(selectedReport.dictation_max_score ?? 10);
-      setShareConfig(normalizeShareConfig(selectedReport.share_config, customColumns));
+      setShareConfig(normalizeShareConfig(selectedReport.share_config, cols));
     } else {
       setSessionContent('');
       setSessionHomework('');
@@ -1446,7 +1468,7 @@ export function TeacherWorkspace() {
       setReportDate(new Date().toISOString().split('T')[0]);
       setQuizMaxScore(100);
       setDictationMaxScore(10);
-      setShareConfig(normalizeShareConfig(null, customColumns));
+      setShareConfig(normalizeShareConfig(null, cols));
     }
   }, [selectedReport?.id]);
 
@@ -1761,11 +1783,12 @@ export function TeacherWorkspace() {
         (finalCourse2Active ? reportDate : null);
 
       if (hasDirtyCourseFields) {
-        const { data: latestGroup } = await supabase
+        const { data: latestGroup, error: latestGroupErr } = await supabase
           .from('groups')
           .select('*')
           .eq('id', selectedGroupId)
           .maybeSingle();
+        if (latestGroupErr) throw latestGroupErr;
 
         const baseGroup = (latestGroup as GroupWithCourses | null) ?? currentGroup;
 
@@ -1926,12 +1949,24 @@ export function TeacherWorkspace() {
             .map((s) => s.id)
         : students.map((s) => s.id);
 
+      const savedStudentIds = new Set<string>();
+      const failedStudentIds: string[] = [];
+
       if (studentIdsToSave.length > 0) {
-        const { data: latestRows } = await supabase
+        const { data: latestRows, error: latestErr } = await supabase
           .from('student_evaluations')
           .select('*')
           .eq('session_report_id', reportId)
           .in('student_id', studentIdsToSave);
+
+        // Guard: never overwrite existing evaluations with null if reading latest rows failed
+        if (isEditingExisting && latestErr) {
+          throw new Error(
+            `Aborted save to protect existing grades (failed to read latest rows): ${extractErrorMessage(
+              latestErr
+            )}`
+          );
+        }
 
         const latestByStudent = new Map<string, ExtendedEvaluation>(
           ((latestRows as ExtendedEvaluation[]) || []).map((r) => [r.student_id, r])
@@ -2034,13 +2069,39 @@ export function TeacherWorkspace() {
             const { error: fallbackErr } = await supabase
               .from('student_evaluations')
               .upsert(fallbackPayload, { onConflict: 'session_report_id,student_id' });
-            if (fallbackErr) throw fallbackErr;
+            if (fallbackErr) {
+              failedStudentIds.push(studentId);
+              continue;
+            }
           }
+
+          savedStudentIds.add(studentId);
         }
+      }
+
+      if (failedStudentIds.length > 0) {
+        setDirtyCells((prev) => {
+          const next: DirtyCellMap = {};
+          for (const [sid, set] of Object.entries(prev)) {
+            if (!savedStudentIds.has(sid) && set.size > 0) {
+              next[sid] = set;
+            }
+          }
+          return next;
+        });
+        throw new Error(
+          `Saved session, but ${failedStudentIds.length} student row(s) failed to save and were kept as unsaved.`
+        );
       }
 
       setDirtyCells({});
       setDirtySessionFields(new Set());
+      try {
+        localStorage.removeItem(getDraftStorageKey(selectedGroupId, selectedReport?.id));
+        localStorage.removeItem(getDraftStorageKey(selectedGroupId, reportId));
+      } catch {
+        // Ignore storage errors
+      }
 
       const { data: reportsData, error: reportsErr } = await supabase
         .from('sessions')
