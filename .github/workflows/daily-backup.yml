@@ -19,21 +19,29 @@ jobs:
 
           TABLES="groups students sessions student_evaluations session_audit_logs"
           FAILED=0
+
           for tbl in $TABLES; do
             echo "Exporting $tbl..."
+            BODY_FILE="backup-${DATE}/${tbl}.json"
             CODE=$(curl -s -w "%{http_code}" \
               -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
               -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
               "${SUPABASE_URL}/rest/v1/${tbl}?select=*" \
-              -o "backup-${DATE}/${tbl}.json")
+              -o "$BODY_FILE")
+
             echo "$tbl -> HTTP $CODE"
+
             if [ "$CODE" -lt 200 ] || [ "$CODE" -ge 300 ]; then
               FAILED=1
+              echo "--- Response body for $tbl (HTTP $CODE) ---"
+              cat "$BODY_FILE" || true
+              echo ""
+              echo "------------------------------------------"
             fi
           done
 
           if [ "$FAILED" -ne 0 ]; then
-            echo "One or more tables failed. Check HTTP codes above."
+            echo "One or more tables failed. Check HTTP codes and response bodies above."
             exit 1
           fi
 
