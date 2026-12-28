@@ -14,21 +14,31 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
-          set -e
           DATE=$(date -u +%Y-%m-%d)
           mkdir -p "backup-$DATE"
 
           TABLES="groups students sessions student_evaluations session_audit_logs"
+          FAILED=0
           for tbl in $TABLES; do
             echo "Exporting $tbl..."
-            curl -sf \
+            CODE=$(curl -s -w "%{http_code}" \
               -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
               -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
               "${SUPABASE_URL}/rest/v1/${tbl}?select=*" \
-              -o "backup-${DATE}/${tbl}.json"
+              -o "backup-${DATE}/${tbl}.json")
+            echo "$tbl -> HTTP $CODE"
+            if [ "$CODE" -lt 200 ] || [ "$CODE" -ge 300 ]; then
+              FAILED=1
+            fi
           done
 
+          if [ "$FAILED" -ne 0 ]; then
+            echo "One or more tables failed. Check HTTP codes above."
+            exit 1
+          fi
+
       - name: Upload backup artifact (private to Actions)
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: supabase-backup-${{ github.run_number }}
