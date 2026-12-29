@@ -1,54 +1,92 @@
-name: Daily Supabase Backup
+name: Supabase Backup to GitHub Releases
 
 on:
   schedule:
-    - cron: '0 23 * * *' # كل يوم 1:00 AM بتوقيت مصر
-  workflow_dispatch:
+    # يومياً الساعة 00:00 UTC (يعني 02:00 ص بتوقيت مصر في التوقيت الشتوي)
+    - cron: '0 0 * * *'
+  workflow_dispatch: {} # يسمح لك بتشغيله يدوياً في أي وقت
+
+permissions:
+  contents: write
 
 jobs:
   backup:
     runs-on: ubuntu-latest
     steps:
-      - name: Export Supabase tables to JSON
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Export Supabase tables & build manifest
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
-          DATE=$(date -u +%Y-%m-%d)
-          mkdir -p "backup-$DATE"
+          set -euo pipefail
+          mkdir -p backup_out
+          TS=$(date -u +"%Y-%m-%d-%H%M")
+          echo "BACKUP_TAG=backup-${TS}" >> "$GITHUB_ENV"
 
-          TABLES="groups students sessions student_evaluations session_audit_logs"
-          FAILED=0
+          # عدّل قائمة الجداول حسب مشروعك (تشمل الملفين اللي راجعناهم)
+          TABLES=("groups" "session_audit_logs")
 
-          for tbl in $TABLES; do
-            echo "Exporting $tbl..."
-            BODY_FILE="backup-${DATE}/${tbl}.json"
-            CODE=$(curl -s -w "%{http_code}" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              "${SUPABASE_URL}/rest/v1/${tbl}?select=*" \
-              -o "$BODY_FILE")
+          python3 - <<'PY'
+          import json, os, urllib.request
 
-            echo "$tbl -> HTTP $CODE"
+          url = os.environ["SUPABASE_URL"].rstrip("/")
+          key = os.environ["SUPABASE_SERVICE_ROLE_KEY"]
+          tables = ["groups", "session_audit_logs"]
+          manifest = {"tables": {}}
 
-            if [ "$CODE" -lt 200 ] || [ "$CODE" -ge 300 ]; then
-              FAILED=1
-              echo "--- Response body for $tbl (HTTP $CODE) ---"
-              cat "$BODY_FILE" || true
-              echo ""
-              echo "------------------------------------------"
-            fi
-          done
+          for t in tables:
+              req = urllib.request.Request(
+                  f"{url}/rest/v1/{t}?select=*",
+                  headers={
+                      "apikey": key,
+                      "Authorization": f"Bearer {key}",
+                      "Prefer": "count=exact",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  body = resp.read()
+                  content_range = resp.headers.get("Content-Range", "")
+              out_path = f"backup_out/{t}.json"
+              with open(out_path, "wb") as f:
+                  f.write(body)
+              try:
+                  parsed = json.loads(body.decode("utf-8"))
+                  row_count = len(parsed) if isinstance(parsed, list) else None
+              except Exception:
+                  row_count = None
+              manifest["tables"][t] = {
+                  "bytes": len(body),
+                  "rows": row_count,
+                  "content_range": content_range,
+              }
 
-          if [ "$FAILED" -ne 0 ]; then
-            echo "One or more tables failed. Check HTTP codes and response bodies above."
-            exit 1
-          fi
+          with open("backup_out/manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          print(json.dumps(manifest, ensure_ascii=False, indent=2))
+          PY
 
-      - name: Upload backup artifact (private to Actions)
-        if: always()
-        uses: actions/upload-artifact@v4
+          tar -czf "supabase-${TS}.tar.gz" -C backup_out .
+          echo "ARCHIVE_NAME=supabase-${TS}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Create GitHub Release & upload archive
+        uses: softprops/action-gh-release@v2
         with:
-          name: supabase-backup-${{ github.run_number }}
-          path: backup-*/
-          retention-days: 30
+          tag_name: ${{ env.BACKUP_TAG }}
+          name: "Supabase Backup (${{ env.BACKUP_TAG }})"
+          files: ${{ env.ARCHIVE_NAME }}
+          generate_release_notes: true
+
+      - name: Prune backups older than 30 days
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          CUTOFF=$(date -u -d '30 days ago' +%s)
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq ".[] | select(.tagName | startswith(\"backup-\")) | select((.createdAt | fromdateiso8601) < ${CUTOFF}) | .tagName" \
+            | while read -r TAG; do
+                echo "Deleting old release: $TAG"
+                gh release delete "$TAG" --cleanup-tag --yes
+              done
